@@ -1,0 +1,17 @@
+{
+  "name": "tulnad-server",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Shared TULNAD backend for the Customer and Captain websites: REST API, WebSocket real-time hub, ride dispatch and SQLite storage.",
+  "type": "module",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning index.mjs",
+    "dev": "node --disable-warning=ExperimentalWarning --watch-path=index.mjs --watch-path=lib --watch-path=routes index.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/**/*.test.mjs\""
+  },
+  "engines": { "node": ">=22.13" },
+  "dependencies": {
+    "ws": "8.23.2"
+  }
+}

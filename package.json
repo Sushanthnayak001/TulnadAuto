@@ -1,0 +1,15 @@
+{
+  "name": "tulnad-platform",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TULNAD ride-hailing platform: shared backend (server/), Customer website (Customer/), Captain website (captain/) and Management website (management/).",
+  "type": "module",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix Customer install && npm --prefix captain install && npm --prefix management install",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --prefix Customer run build && npm --prefix captain run build && npm --prefix management run build",
+    "start": "npm --prefix server start",
+    "test": "npm --prefix server test"
+  },
+  "engines": { "node": ">=22.13" }
+}

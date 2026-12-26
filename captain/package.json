@@ -1,0 +1,26 @@
+{
+  "name": "tulnad-captain",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TULNAD Captain website for Bike, Auto and Car captains. Uses the shared TULNAD backend in ../server.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "server": "npm --prefix ../server start"
+  },
+  "dependencies": {
+    "lucide-react": "0.468.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.33",
+    "@types/react-dom": "18.3.7",
+    "@vitejs/plugin-react": "4.7.0",
+    "typescript": "5.7.3",
+    "vite": "6.4.6"
+  },
+  "engines": { "node": ">=22.13" }
+}

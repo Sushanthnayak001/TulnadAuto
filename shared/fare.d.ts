@@ -1,0 +1,25 @@
+export type VehicleType = "Tulnad Bike" | "Tulnad Auto" | "Tulnad Car";
+export type LatLng = { lat: number; lng: number };
+export type FareBreakdown = {
+  baseFare: number;
+  distanceCharge: number;
+  timeCharge: number;
+  platformFee: number;
+  stopsFee: number;
+  estimatedTotal: number;
+  waitingCharge?: number;
+  surcharge?: number;
+  multiplier?: number;
+  minFareAdjustment?: number;
+};
+export type FareRule = { baseFare: number; perKm: number; perMin: number; minFare?: number; waitingPerMin?: number; freeWaitingMin?: number };
+export declare function computeFare(rule: FareRule, distanceKm: number, durationMin: number, opts?: { stops?: number; waitingMin?: number; multiplier?: number; platformFee?: number; stopFee?: number }): Required<FareBreakdown>;
+export declare const VEHICLE_TYPES: VehicleType[];
+export declare const RATES: Record<VehicleType, { base: number; perKm: number; perMin: number }>;
+export declare const PLATFORM_FEE: number;
+export declare const STOP_FEE: number;
+export declare const ROAD_FACTOR: number;
+export declare const CITY_SPEED_KMH: number;
+export declare function calculateFare(vehicle: string, distanceKm: number, durationMin: number, stopsCount?: number): FareBreakdown;
+export declare function haversineKm(a: LatLng, b: LatLng): number;
+export declare function estimateRoad(a: LatLng, b: LatLng): { distanceKm: number; durationMin: number };
