@@ -1,4 +1,11 @@
 // Test helpers: start a real server on a throwaway database and drive it like real clients.
+//
+// Databases used by tests (never your real one — server/.env is not read by test servers):
+//   default            an in-memory PostgreSQL engine (PGlite) served over the normal Postgres wire protocol,
+//                      created fresh for each server and discarded afterwards.
+//   TEST_DATABASE_URL  a real PostgreSQL server reserved for testing. Each test server gets its own new schema
+//                      (tulnad_test_<random>), which is dropped when the test finishes. Nothing else is touched.
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,25 +18,70 @@ export const ADMIN_KEY = "test-admin-key";
 export const IMAGE = fs.readFileSync(path.join(here, "..", "..", "Customer", "src", "assets", "landing", "card-yakshagana.webp"));
 export const PDF = Buffer.from(`%PDF-1.4\n%test document\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n`);
 
-export async function startServer(port, env = {}) {
+/** A fresh, isolated test database. Returns the env vars a server needs to use it, and stop() to discard it. */
+export async function startTestDatabase() {
+  const realUrl = process.env.TEST_DATABASE_URL;
+  if (realUrl) {
+    const { default: pg } = await import("pg");
+    const schema = `tulnad_test_${crypto.randomBytes(5).toString("hex")}`;
+    const admin = new pg.Client({ connectionString: realUrl });
+    await admin.connect();
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await admin.end();
+    return {
+      env: { DATABASE_URL: realUrl, DATABASE_SCHEMA: schema },
+      async stop() {
+        const c = new pg.Client({ connectionString: realUrl });
+        await c.connect();
+        if (/^tulnad_test_[0-9a-f]{10}$/.test(schema)) await c.query(`DROP SCHEMA ${schema} CASCADE`); // only the schema this run created
+        await c.end();
+      },
+    };
+  }
+  const { PGlite } = await import("@electric-sql/pglite");
+  const { PGLiteSocketServer } = await import("@electric-sql/pglite-socket");
+  const db = await PGlite.create();
+  const server = new PGLiteSocketServer({ db, port: 0, host: "127.0.0.1" });
+  await server.start();
+  const port = server.server?.address()?.port ?? Number(String(server.getServerConn?.() || "").split(":").pop());
+  return {
+    // PGlite is a single Postgres session; one pooled connection keeps transactions isolated from each other.
+    env: { DATABASE_URL: `postgresql://postgres:postgres@127.0.0.1:${port}/postgres`, DATABASE_SSL: "disable", DB_POOL_MAX: "1" },
+    async stop() {
+      await server.stop();
+      await db.close();
+    },
+  };
+}
+
+/**
+ * Starts the real server against a throwaway database. Pass { database } (from startTestDatabase) to reuse one —
+ * e.g. to restart the server and check that data persisted; it is then not discarded by stop().
+ */
+export async function startServer(port, env = {}, { database } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "tulnad-test-"));
+  const ownDb = !database;
+  const db = database || (await startTestDatabase());
   const proc = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(here, "..", "index.mjs")], {
-    env: { ...process.env, PORT: String(port), TULNAD_DATA_DIR: dataDir, ADMIN_KEY, DISPATCH_TICK_MS: "200", ...env },
+    env: { ...process.env, PORT: String(port), TULNAD_DATA_DIR: dataDir, TULNAD_ENV_FILE: "none", ADMIN_KEY, DISPATCH_TICK_MS: "200", ...db.env, ...env },
     stdio: ["ignore", "pipe", "inherit"],
   });
+  let output = "";
   await new Promise((resolve, reject) => {
-    proc.stdout.on("data", (d) => String(d).includes("listening") && resolve());
+    proc.stdout.on("data", (d) => { output += d; if (String(d).includes("listening")) resolve(); });
     proc.on("exit", (c) => reject(new Error(`server exited ${c}`)));
   });
   return {
     base: `http://localhost:${port}`,
-    async stop() {
+    output: () => output,
+    async stop({ keepDatabase = false } = {}) {
       if (proc.exitCode === null) {
         const exited = new Promise((r) => proc.once("exit", r));
         proc.kill();
         await exited;
       }
       fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      if (ownDb && !keepDatabase) await db.stop();
     },
   };
 }

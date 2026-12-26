@@ -4,12 +4,12 @@ import { sql } from "./db.mjs";
 import { now } from "./http.mjs";
 import { emit } from "./realtime.mjs";
 
-export function notify(role, recipientId, { type, title, body, data = {}, dedupeKey = null }) {
-  const result = sql(
-    "INSERT OR IGNORE INTO notifications (recipient_role, recipient_id, type, title, body, data_json, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+export async function notify(role, recipientId, { type, title, body, data = {}, dedupeKey = null }) {
+  const result = await sql(
+    "INSERT INTO notifications (recipient_role, recipient_id, type, title, body, data_json, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
   ).run(role, recipientId, type, title, body, JSON.stringify(data), dedupeKey, now());
   if (!result.changes) return null; // duplicate
-  const row = sql("SELECT * FROM notifications WHERE id = ?").get(Number(result.lastInsertRowid));
+  const row = await sql("SELECT * FROM notifications WHERE id = ?").get(Number(result.lastInsertRowid));
   const view = notificationView(row);
   emit(role, recipientId, "notification", view);
   return view;
@@ -25,18 +25,18 @@ export const notificationView = (n) => ({
   createdAt: n.created_at,
 });
 
-export function listNotifications(role, recipientId, limit = 50) {
-  const rows = sql("SELECT * FROM notifications WHERE recipient_role = ? AND recipient_id = ? ORDER BY id DESC LIMIT ?").all(role, recipientId, limit);
-  const unread = sql("SELECT COUNT(*) AS n FROM notifications WHERE recipient_role = ? AND recipient_id = ? AND read_at IS NULL").get(role, recipientId).n;
-  return { notifications: rows.map(notificationView), unread };
+export async function listNotifications(role, recipientId, limit = 50) {
+  const rows = await sql("SELECT * FROM notifications WHERE recipient_role = ? AND recipient_id = ? ORDER BY id DESC LIMIT ?").all(role, recipientId, limit);
+  const unread = (await sql("SELECT COUNT(*) AS n FROM notifications WHERE recipient_role = ? AND recipient_id = ? AND read_at IS NULL").get(role, recipientId)).n;
+  return { notifications: (await Promise.all(rows.map(notificationView))), unread };
 }
 
-export function markRead(role, recipientId, ids) {
+export async function markRead(role, recipientId, ids) {
   if (ids === "all") {
-    sql("UPDATE notifications SET read_at = ? WHERE recipient_role = ? AND recipient_id = ? AND read_at IS NULL").run(now(), role, recipientId);
+    await sql("UPDATE notifications SET read_at = ? WHERE recipient_role = ? AND recipient_id = ? AND read_at IS NULL").run(now(), role, recipientId);
     return;
   }
   for (const id of ids.slice(0, 200)) {
-    sql("UPDATE notifications SET read_at = ? WHERE id = ? AND recipient_role = ? AND recipient_id = ? AND read_at IS NULL").run(now(), Number(id), role, recipientId);
+    await sql("UPDATE notifications SET read_at = ? WHERE id = ? AND recipient_role = ? AND recipient_id = ? AND read_at IS NULL").run(now(), Number(id), role, recipientId);
   }
 }

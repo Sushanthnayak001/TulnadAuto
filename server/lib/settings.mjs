@@ -34,6 +34,7 @@ const VALIDATORS = {
     if (v.freeCancelSec !== undefined) out.freeCancelSec = Math.round(num(v.freeCancelSec, "Free cancellation window (s)", 0, 1800));
     if (v.arrivalRadiusM !== undefined) out.arrivalRadiusM = Math.round(num(v.arrivalRadiusM, "Arrival radius (m)", 50, 2000));
     if (v.maxTripKm !== undefined) out.maxTripKm = num(v.maxTripKm, "Maximum trip (km)", 5, 500);
+    if (v.platformFee !== undefined) out.platformFee = Math.round(num(v.platformFee, "Platform fee (₹)", 0, 100) * 100) / 100;
     return out;
   },
   visibility(v) {
@@ -67,8 +68,8 @@ function apply(key, value) {
 }
 
 /** Applies every saved override. Called once at startup. */
-export function loadSettings() {
-  for (const row of sql("SELECT key, value_json FROM platform_settings").all()) {
+export async function loadSettings() {
+  for (const row of await sql("SELECT key, value_json FROM platform_settings").all()) {
     try {
       const value = JSON.parse(row.value_json);
       apply(row.key, VALIDATORS[row.key] ? VALIDATORS[row.key](value) : value);
@@ -80,10 +81,10 @@ export function loadSettings() {
 
 export function currentSettings() {
   const { radiusKm, strategy, batchSize, offerTimeoutSec, searchTimeoutSec, locationFreshSec, autoOfflineSec } = config.dispatch;
-  const { commissionRate, freeCancelSec, arrivalRadiusM, maxTripKm } = config.ride;
+  const { commissionRate, freeCancelSec, arrivalRadiusM, maxTripKm, platformFee } = config.ride;
   return {
     dispatch: { radiusKm, strategy, batchSize, offerTimeoutSec, searchTimeoutSec, locationFreshSec, autoOfflineSec },
-    ride: { commissionRate, freeCancelSec, arrivalRadiusM, maxTripKm },
+    ride: { commissionRate, freeCancelSec, arrivalRadiusM, maxTripKm, platformFee },
     visibility: config.visibility,
     serviceAreas: config.serviceAreas,
     autoDispatchEnabled: config.autoDispatchEnabled,
@@ -91,13 +92,13 @@ export function currentSettings() {
 }
 
 /** Validates, persists and applies one settings group. Returns { before, after }. */
-export function saveSetting(key, input, adminName) {
+export async function saveSetting(key, input, adminName) {
   const validate = VALIDATORS[key];
   if (!validate) throw new HttpError(404, "Unknown setting.");
   const before = currentSettings()[key];
   const value = validate(input);
   const merged = typeof before === "object" && !Array.isArray(before) && typeof value === "object" && !Array.isArray(value) ? { ...before, ...value } : value;
-  sql("INSERT INTO platform_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at")
+  await sql("INSERT INTO platform_settings (key, value_json, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_by = excluded.updated_by, updated_at = excluded.updated_at")
     .run(key, JSON.stringify(merged), adminName, now());
   apply(key, merged);
   return { before, after: currentSettings()[key] };

@@ -87,8 +87,9 @@ test("Customer data is masked for roles without PII permission", async () => {
 test("Pricing changes drive real quotes and bookings; preview + history; disabled categories can't be booked", async () => {
   const before = (await customer("POST", "/api/bookings/quote", { json: bookingBody("Tulnad Bike") })).data.quote;
   const preview = await staff.finance("POST", "/api/mgmt/pricing/preview", { json: { key: "Tulnad Bike", rules: { baseFare: 40 } } });
-  assert.equal(preview.data.trips.length, 3);
+  assert.equal(preview.data.trips.length, 4);
   assert.equal(preview.data.trips[0].proposed.baseFare, 40);
+  assert.equal(preview.data.trips[3].proposed.stopsFee, 15, "the stop example uses the category's stop charge");
   assert.equal((await staff.finance("PUT", "/api/mgmt/pricing/categories/Tulnad%20Bike", { json: { baseFare: 40, minFare: 50 } })).status, 200);
   const afterQ = (await customer("POST", "/api/bookings/quote", { json: bookingBody("Tulnad Bike") })).data.quote;
   assert.equal(afterQ.fare.baseFare, 40);

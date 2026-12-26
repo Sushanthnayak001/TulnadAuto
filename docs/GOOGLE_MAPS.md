@@ -12,14 +12,14 @@ Google Maps runs client-side in both websites and shares one integration:
 
 The Captain website reads the **same key** from `Customer/.env` (Vite `envDir`).
 
-> Status: the booking map and saved-places picker were built and used earlier. The live-ride and captain maps are fully coded but have **not been verified against the live Google API yet**, because the key line in `Customer/.env` is commented out. Without a key, both show an honest fallback with no fake map.
+> Status (27 Dec 2026): `Customer/.env` now contains a key. In one test, Google loaded the map but refused Places, Geocoding and Directions for that key's project ("legacy API … not enabled", `REQUEST_DENIED`). Until those work, the booking form falls back to saved and popular places, GPS, typed coordinates and map taps, and fares are labelled approximate. Map taps, pin dragging, search and routing have **not been verified against a working Google project**. See [LOCATIONS-FARES-AND-TESTING.md §6](LOCATIONS-FARES-AND-TESTING.md#6-not-tested-and-why).
 
 ## 2. Required Google Cloud APIs
 
 Enable these APIs in your Google Cloud project and attach them to `VITE_GOOGLE_MAPS_API_KEY`:
 1. **Maps JavaScript API**
-2. **Places API**
-3. **Directions API**
+2. **Places API** (the classic Autocomplete / AutocompleteService; Google lists it as "Places API (Legacy)")
+3. **Directions API** (Google lists it as legacy; new projects may need Routes API instead, which this code doesn't use yet)
 4. **Geocoding API**
 
 ## 3. Environment Variable & Security Restrictions
@@ -36,12 +36,10 @@ Recommended Google Cloud Console restrictions:
 
 ## 4. Implemented Features
 
-- **Places Autocomplete**: Bound to Pickup & Drop-off inputs in `Booking` and the search input in `MapPicker`, restricted to India (`componentRestrictions: { country: "in" }`).
-- **Route Calculation**: `DirectionsService` calculates driving routes with `provideRouteAlternatives: true` and intermediate `waypoints` (up to 2 stops), debounced by 350 ms.
+- **Places Autocomplete**: on the pickup, stop and destination inputs (`LocationInput.tsx`) and in `MapPicker`, restricted to India. It is enabled only after a one-time check (`placesAvailable()`) confirms that Places answers for the key; otherwise saved and popular places and typed coordinates are offered.
+- **Map selection**: tap the map to set pickup, a stop or the destination; drag any pin to adjust. The address comes from reverse geocoding, or the exact coordinates if geocoding is unavailable.
+- **Route Calculation**: `DirectionsService` routes between the exact coordinates, with stops as coordinate waypoints and alternatives when there are no stops. `ZERO_RESULTS`/`NOT_FOUND` blocks booking ("no road route"). `REQUEST_DENIED`, quota or network errors let the booking continue on the server's labelled straight-line estimate.
 - **Custom Markers & Auto-Fit**: Renders green pickup (`#079B79`), gold stop (`#F4B942`), and red destination (`#DC3030`) circle markers and calls `map.fitBounds()`.
 - **Geolocation & Reverse Geocoding**: Uses `navigator.geolocation.getCurrentPosition` + `google.maps.Geocoder` to populate the pickup address (or falls back to coordinates/error message if denied).
-- **Dynamic Fare Calculation**: one formula in `shared/fare.js` is used for the customer's estimate *and* by the server, which recalculates the authoritative estimate at booking and the final fare at completion from the captain's GPS trail and the actual trip time:
-  - `Tulnad Bike`: ₹20 base + ₹7.5/km + ₹1.0/min + ₹5 platform + ₹15/stop
-  - `Tulnad Auto`: ₹30 base + ₹13.5/km + ₹1.5/min + ₹5 platform + ₹15/stop
-  - `Tulnad Car`: ₹45 base + ₹17.5/km + ₹2.0/min + ₹5 platform + ₹15/stop
-- **Graceful Error State**: If `VITE_GOOGLE_MAPS_API_KEY` is missing or `window.gm_authFailure` fires, `GoogleBookingMap` displays **Live Map Unavailable** instead of faking GPS.
+- **Fares**: every price shown while booking is a server quote (`POST /api/bookings/quote`) using Management's pricing: base, per km, per minute, per stop, surcharges, minimum fare and platform fee. Default rates are Bike ₹20 + ₹7.5/km + ₹1/min, Auto ₹30 + ₹13.5/km + ₹1.5/min and Car ₹45 + ₹17.5/km + ₹2/min, each with ₹15 per stop and a ₹5 platform fee; all are editable in Management. The final fare is recalculated at completion from the GPS trail and the actual trip time.
+- **Graceful Error State**: If `VITE_GOOGLE_MAPS_API_KEY` is missing or `window.gm_authFailure` fires, `GoogleBookingMap` displays **Map not available** with setup steps instead of a fake map.

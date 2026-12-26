@@ -21,7 +21,13 @@ export function FinancePage() {
     get(`/finance/rides?${rangeQuery(range)}`).then((x) => setRides(x.rides)).catch(() => undefined);
   }, [range]);
   useEffect(load, [load]);
-  const act = async (fn: () => Promise<any>, ok: string) => { try { await fn(); setMsg(ok); setModal(null); load(); } catch (e) { setMsg(errorText(e)); } };
+  // One finance action at a time: a double-click can't initiate or confirm a payout twice.
+  const [acting, setActing] = useState(false);
+  const act = async (fn: () => Promise<any>, ok: string) => {
+    if (acting) return;
+    setActing(true);
+    try { await fn(); setMsg(ok); setModal(null); load(); } catch (e) { setMsg(errorText(e)); } finally { setActing(false); }
+  };
   if (error && !d) return <ErrorBox text={error} onRetry={load} />;
   if (!d) return <Loading />;
   const t = d.totals;
@@ -34,6 +40,7 @@ export function FinancePage() {
       </PageHead>
       <p className="notice warn">{d.paymentsNote} Payouts are only marked paid once you confirm them with the bank / payout-provider reference.</p>
       {msg && <p className="notice">{msg}</p>}
+      {acting && <p className="notice" role="status">Working…</p>}
       <div className="stats-grid">
         <Stat icon={<IndianRupee size={16} />} label="Gross ride value" value={inr(t.grossRideValue)} sub={`${t.rides} completed rides`} />
         <Stat label="Customer payments" value={inr(t.customerPayments)} sub={`Cash ${inr(t.cashCollectedByCaptains)} · online (demo) ${inr(t.onlinePayments)}`} />

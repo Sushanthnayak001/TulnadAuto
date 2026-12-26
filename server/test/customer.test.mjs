@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { startTestDatabase } from "./helpers.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 5199;
@@ -16,6 +17,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "tulnad-api-test-"));
 const samplePhoto = fs.readFileSync(path.join(here, "..", "..", "Customer", "src", "assets", "landing", "card-panambur-sunset.webp"));
 const samplePhoto2 = fs.readFileSync(path.join(here, "..", "..", "Customer", "src", "assets", "vehicles", "tulnad-car.jpg"));
 let server;
+let database;
 
 /* Minimal client with its own cookie jar, like one browser. */
 function client() {
@@ -35,8 +37,9 @@ function client() {
 }
 
 before(async () => {
+  database = await startTestDatabase();
   server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", path.join(here, "..", "index.mjs")], {
-    env: { ...process.env, PORT: String(PORT), TULNAD_DATA_DIR: dataDir },
+    env: { ...process.env, PORT: String(PORT), TULNAD_DATA_DIR: dataDir, TULNAD_ENV_FILE: "none", ...database.env },
     stdio: ["ignore", "pipe", "inherit"],
   });
   await new Promise((resolve, reject) => {
@@ -50,7 +53,8 @@ after(async () => {
     server.kill();
     await exited;
   }
-  // Windows may hold the SQLite file briefly after exit.
+  await database?.stop();
+  // Windows may hold uploaded files briefly after exit.
   fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 

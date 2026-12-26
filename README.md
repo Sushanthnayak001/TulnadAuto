@@ -7,10 +7,12 @@
 | **Customer website** | [`Customer/`](Customer/) | Riders: book Bike/Auto/Car rides, track the captain live, pay, rate, manage saved places |
 | **Captain website** | [`captain/`](captain/) | Bike, Auto and Car captains: register and get verified, go online, receive nearby ride requests, navigate, complete trips, track earnings ([captain/README.md](captain/README.md)) |
 | **Management website** | [`management/`](management/) | Tulnad staff: live operations, dispatch, captain verification, customers, pricing, finance, promotions, support and SOS, notifications, staff roles ([management/README.md](management/README.md)) |
-| **Shared backend** | [`server/`](server/) | One Node.js server: REST API, WebSocket real-time hub, ride dispatch engine, SQLite database and file storage |
+| **Shared backend** | [`server/`](server/) | One Node.js server: REST API, WebSocket real-time hub, ride dispatch engine, PostgreSQL database access and file storage |
 | **Shared code** | [`shared/`](shared/) | Fare formula, distance helpers and the Google Maps loader, used by the server and the websites |
 
-> Supporting documentation: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md) · [API](docs/API.md) · [Google Maps](docs/GOOGLE_MAPS.md) · [Deployment](docs/DEPLOYMENT.md) · [Captain app](captain/README.md) · [Management app](management/README.md)
+> **What has been done so far, current status and open items: [WORK-DONE.md](WORK-DONE.md).**
+>
+> Supporting documentation: [Architecture](docs/ARCHITECTURE.md) · [Database](docs/DATABASE.md) · [API](docs/API.md) · [Google Maps](docs/GOOGLE_MAPS.md) · [Locations, fares & testing](docs/LOCATIONS-FARES-AND-TESTING.md) · [Deployment](docs/DEPLOYMENT.md) · [Captain app](captain/README.md) · [Management app](management/README.md)
 
 ---
 
@@ -47,8 +49,10 @@ sequenceDiagram
 ### Implemented (full stack, tested)
 - **Customer accounts:** register, log in with password or OTP (demo SMS), HttpOnly sessions, profile.
 - **Saved places:** CRUD, map pin, validated photo uploads stored per customer.
+- **Locations:** pickup, up to 2 stops and destination, each with coordinates. Chosen by search, map tap or pin drag, GPS, saved or popular places, or typed coordinates. Trips outside the service area are explained before confirming; a missing road route blocks booking.
 - **Real bookings:**
-  - The server recalculates the fare and validates coordinates and the service area.
+  - Every fare shown is a server quote with an itemised breakdown (base, distance, time, stops, named surcharges, minimum fare, platform fee). Fares sent by the browser are ignored.
+  - The server validates coordinates and the service area.
   - Duplicate requests are refused (request key, plus one open booking per customer).
   - Scheduled rides are supported.
 - **Dispatch:** automatic notifications to nearby captains (by vehicle category, radius, verification status, availability and GPS freshness). Sequential or batch, with offer timeouts and re-dispatch.
@@ -64,23 +68,26 @@ sequenceDiagram
 - **Notification centre** for both roles: real-time, persistent, deduplicated, with browser notifications on the captain side.
 - **Management website** (`management/`): staff accounts with six roles and configurable permissions, setup key, idle and absolute session expiry, audit log. Also: real-time dashboard and live map, dispatch console with manual offers, rides, captain verification and document review (Approved/Rejected/Expired), customers with PII masking and suspension, vehicle categories and pricing with preview and history, promotions applied to real bookings, finance with CSV export, payouts and refunds as a reference-confirmed workflow, support cases and SOS from both apps, audience notifications, and dispatch settings (radius, visibility, auto-dispatch, service areas). See [management/README.md](management/README.md).
 - **Promotions and support on the Customer website:** live offers, promo codes checked by the server on the fare page, support cases with staff replies, and SOS that opens an urgent case.
+- **Customer account tools:** forgot password (one-time code), change password, emergency contacts (included in SOS cases), a database-backed wallet.
+- **Pricing in Management:** every component is configurable, including the per-stop charge and the platform fee, with a preview and history.
 
 ### Partially implemented
-- **Google Maps on the live-ride screens:**
-  - The customer tracking map and the captain dashboard map are fully coded: markers, routes, ETAs, recentre and Navigate.
-  - **They haven't been verified against the live Google API yet**, because the key line in `Customer/.env` is commented out.
-  - Without a key, both apps show an honest no-map fallback (straight-line distances from real GPS).
+- **Google Maps:**
+  - The booking, tracking and captain maps are fully coded: map taps, draggable pins, routes, ETAs, recentre and Navigate.
+  - **What works now:** the key in `Customer/.env` loads the map, but Google refuses Places, Geocoding and Directions for its project ("legacy API not enabled").
+  - **What you see:** booking falls back to saved and popular places, GPS, coordinates and map taps, with fares labelled approximate.
+  - **To fix:** use a project with those APIs, or move the code to Places API (New) and Routes API. See [WORK-DONE.md](WORK-DONE.md#open-items).
 - **OTP/SMS:** codes are shown on screen until an SMS provider (`SMS_PROVIDER`) is wired in.
 - **Payments:** UPI, card and wallet are not connected to a gateway (no money moves online). Cash rides are recorded as cash collected. Captain payouts and customer refunds are a manual workflow: they are confirmed only when staff enter the bank/provider reference.
 - **Calling:** numbers are masked and in-app chat works. Masked **calling** needs a telephony provider.
 - **SOS:** opens an urgent support case with GPS for the Management website. Nothing is dispatched to emergency services automatically.
 - **Email/SMS:** notifications are in-app only. Email and SMS are reported as "not configured"; staff password-reset codes are printed in the server log.
-- **Customer wallet balance:** still a device-local demo feature.
+- **Customer wallet:** stored in the database, but top-ups need a payment provider (not connected).
 - **Ratings of customers by captains:** not collected.
 
 ### Planned
 - Payment gateway (UPI/cards) and automated bank payouts.
-- SMS provider, masked calling and emergency-contact alerts.
+- SMS provider, masked calling, and SMS alerts to emergency contacts (contacts are already saved and shown to the safety team).
 - A native captain app for background GPS (browsers can't track a closed tab).
 - Email provider, GST/tax reports and attachments on support cases.
 
@@ -91,17 +98,20 @@ sequenceDiagram
 ```text
 TulnadAuto/
 ├── README.md                  # This file
+├── WORK-DONE.md               # Everything done so far, status and open items
 ├── package.json               # Root scripts: install:all, dev, build, start, test
 ├── scripts/dev.mjs            # Runs server + Customer + Captain + Management dev servers together
 ├── docs/                      # Architecture, database, API, Google Maps, deployment
 ├── shared/                    # Used by the server AND the websites
 │   ├── fare.js / fare.d.ts    # Single fare formula, haversine, road estimate
 │   └── googleMaps.ts          # Google Maps loader, TULNAD map style, coloured marker icons
-├── server/                    # Shared backend (Node.js ≥ 22.13, built-in SQLite, ws)
+├── server/                    # Shared backend (Node.js ≥ 22.13, PostgreSQL via pg, ws)
 │   ├── index.mjs              # HTTP server, CSRF guard, routing, static hosting, WebSocket wiring
 │   ├── lib/
 │   │   ├── config.mjs         # All tunable rules (dispatch, fares, cancellation, incentives…)
-│   │   ├── db.mjs             # SQLite schema (customers, captains, bookings, offers, ledger…)
+│   │   ├── db.mjs             # PostgreSQL pool, queries, transactions, migration runner
+│   │   ├── migrations.mjs     # Versioned schema (customers, captains, bookings, offers, ledgers…)
+│   │   ├── wallet.mjs         # Customer wallet ledger
 │   │   ├── auth.mjs           # Passwords, OTPs, role-separated sessions, management key
 │   │   ├── http.mjs           # Body parsing, validation, cookies, rate limiting
 │   │   ├── files.mjs          # Upload validation (file signatures) and private storage
@@ -118,6 +128,7 @@ TulnadAuto/
 │   │   ├── captain.mjs        # /api/captain/*
 │   │   ├── mgmt.mjs           # /api/mgmt/* (Management website)
 │   │   └── admin.mjs          # /api/admin/* (legacy X-Admin-Key automation API)
+│   ├── scripts/               # db:check, db:local, db:import-sqlite
 │   ├── test/                  # End-to-end tests against a real server + throwaway database
 │   └── data/                  # Runtime database + uploads (git-ignored)
 ├── Customer/                  # Customer website (React 18 + TypeScript + Vite)
@@ -126,7 +137,9 @@ TulnadAuto/
 │   │   ├── RideTracking.tsx   # Live ride tracking (real booking, captain GPS, OTP, chat, rating)
 │   │   ├── realtime.ts        # Customer WebSocket client
 │   │   ├── api.ts             # Typed API client (accounts, places, bookings, notifications)
-│   │   ├── SavedPlaces.tsx, Landing.tsx, GoogleBookingMap.tsx, googleMaps.ts, …
+│   │   ├── LocationInput.tsx  # Pickup/stop/destination field (search, saved/popular places, coordinates)
+│   │   ├── GoogleBookingMap.tsx # Booking map: tap-to-set, draggable pins, routing status
+│   │   ├── SavedPlaces.tsx, Landing.tsx, googleMaps.ts, …
 │   │   └── assets/            # Tulunad cultural photography, vehicle photos
 │   └── .env                   # VITE_GOOGLE_MAPS_API_KEY (git-ignored; shared with captain/)
 ├── captain/                   # Captain website (React 18 + TypeScript + Vite); see captain/README.md
@@ -142,24 +155,25 @@ TulnadAuto/
 | `#/` | Landing | Static |
 | `#/login`, `#/register` | Accounts | `/api/auth/*` |
 | `#/dashboard` | Home | Recent rides from `/api/bookings` |
-| `#/book` | Book a Ride | Pickup/destination with coordinates (Places Autocomplete, saved places, GPS, or built-in coastal suggestions) |
-| `#/fare` | Fare & payment | Server quote (`POST /api/bookings/quote`) with promo-code check; **Confirm** creates a real booking (`POST /api/bookings`) |
+| `#/book` | Book a Ride | Pickup, up to 2 stops and destination with coordinates (search, map tap or drag, GPS, saved or popular places, typed coordinates); server-quoted fares and captain pickup times per vehicle |
+| `#/fare` | Fare & payment | Itemised server quote (`POST /api/bookings/quote`), approximate-distance label when no route, service-area check, promo code; **Confirm** creates one real booking (`POST /api/bookings`) |
 | `#/tracking` | Live ride | Real booking over WebSocket: searching, captain details + live GPS, trip OTP, chat, cancel, final fare, rating |
 | `#/rides` | My Rides | `/api/bookings` (history; opens the live/receipt view) |
 | `#/saved` | Saved Places | `/api/places` |
 | `#/offers` | Offers | Live promotions (`/api/promotions/active`) |
 | `#/support` | Help & Support | Support cases with staff replies (`/api/support/cases`) |
 | `#/safety` | Safety & SOS | SOS with GPS (`POST /api/sos`) opens an urgent case |
-| `#/profile`, `#/settings`, `#/wallet` | Account | Profile is stored on the server; wallet and settings toggles are demo |
+| `#/profile`, `#/settings`, `#/wallet` | Account | Profile, password change, emergency contacts and wallet are stored on the server (wallet top-ups need a payment provider, not connected); Settings shows the browser's real location permission |
 
 ---
 
 ## 5. Installation and running
 
-Requirements: **Node.js 22.13 or newer** (built-in `node:sqlite`).
+Requirements: **Node.js 22.13 or newer** and a **PostgreSQL** database (see [docs/DATABASE-CONNECTION-AND-INTEGRATION.md](docs/DATABASE-CONNECTION-AND-INTEGRATION.md)).
 
 ```bash
 npm run install:all              # installs server/, Customer/, captain/ and management/ dependencies
+cp server/.env.example server/.env       # then set DATABASE_URL (or use the local database: cd server && npm run db:local)
 cp Customer/.env.example Customer/.env   # then set VITE_GOOGLE_MAPS_API_KEY
 npm run dev
 ```
@@ -183,6 +197,7 @@ To try the full flow on one computer:
 | Variable | Where | Purpose |
 | :--- | :--- | :--- |
 | `VITE_GOOGLE_MAPS_API_KEY` | `Customer/.env` (read by both websites at build/dev time) | Google Maps JavaScript, Places, Directions, Geocoding |
+| `DATABASE_URL`, `DATABASE_SSL`, `DB_POOL_MAX` | `server/.env` (backend only) | Central PostgreSQL database shared by all three websites. Never put it in a website `.env` |
 | `PORT`, `TULNAD_DATA_DIR`, `COOKIE_SECURE`, `ADMIN_KEY`, `ALLOWED_ORIGINS` | Server | Core server settings. `ADMIN_KEY` is the Management setup key (and the legacy `/api/admin` key) |
 | `ADMIN_IDLE_MIN` | Server | Staff session idle timeout in minutes (default 30; sessions also end after 12 h) |
 | `REQUEST_VISIBILITY`, `REQUEST_VISIBILITY_KM`, `AUTO_DISPATCH` | Server | Defaults for board visibility and auto-dispatch (staff can change them live in Dispatch settings) |
@@ -208,7 +223,7 @@ Never commit real API keys or passwords. `.env` files and `server/data/` are git
 ## 8. Testing
 
 ```bash
-npm test         # runs all server tests (46) against a real server with a throwaway database
+npm test         # runs all server tests (60) against a real server with a throwaway database
 npm run build    # type-checks and builds all three websites
 ```
 
@@ -217,6 +232,7 @@ See [captain/README.md §14](captain/README.md#14-testing) for what the tests co
 - accepting, live GPS to the pickup, OTP verification, starting, completing, the final fare and rating;
 - network loss, GPS permission denied and role separation;
 - Management website: setup, captain approval, live map, pricing change → customer quote, a ride reaching Rides and the Dashboard, a promotion reaching the Customer Offers page, a customer case reaching Support, mobile layout.
+- Booking, locations and fares (27 Dec 2026, 16/16 checks): see [docs/LOCATIONS-FARES-AND-TESTING.md](docs/LOCATIONS-FARES-AND-TESTING.md).
 
 ---
 
@@ -229,4 +245,4 @@ See [captain/README.md §14](captain/README.md#14-testing) for what the tests co
 - the API at `/api`
 - WebSockets at `/ws`
 
-Put it behind HTTPS with WebSocket upgrades enabled, set `COOKIE_SECURE=true` and a strong `ADMIN_KEY`, and keep `TULNAD_DATA_DIR` on a persistent, backed-up volume. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Put it behind HTTPS with WebSocket upgrades enabled, set `COOKIE_SECURE=true` and a strong `ADMIN_KEY`, set `DATABASE_URL` with TLS and automated backups, and keep `TULNAD_DATA_DIR` (uploads) on a persistent, backed-up volume. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).

@@ -56,21 +56,21 @@ const DEFAULTS = {
   REGIONAL_MANAGER: ["dashboard.view", "live.view", "rides.view", "rides.manage", "captains.view", "captains.verify", "customers.view", "support.view"],
 };
 
-export function seedRolePermissions() {
-  if (sql("SELECT COUNT(*) AS n FROM admin_role_permissions").get().n) return;
-  for (const [role, perms] of Object.entries(DEFAULTS)) for (const p of perms) sql("INSERT INTO admin_role_permissions (role, permission) VALUES (?, ?)").run(role, p);
+export async function seedRolePermissions() {
+  if ((await sql("SELECT COUNT(*) AS n FROM admin_role_permissions").get()).n) return;
+  for (const [role, perms] of Object.entries(DEFAULTS)) for (const p of perms) await sql("INSERT INTO admin_role_permissions (role, permission) VALUES (?, ?)").run(role, p);
 }
-export const permissionsFor = (role) =>
-  role === "SUPER_ADMIN" ? ALL : sql("SELECT permission FROM admin_role_permissions WHERE role = ?").all(role).map((r) => r.permission);
+export const permissionsFor = async (role) =>
+  role === "SUPER_ADMIN" ? ALL : (await sql("SELECT permission FROM admin_role_permissions WHERE role = ?").all(role)).map((r) => r.permission);
 
 /** Replaces a role's permissions (Super Admin always keeps everything). */
-export function setRolePermissions(role, perms) {
+export async function setRolePermissions(role, perms) {
   if (!ROLES[role]) throw new HttpError(404, "Unknown role.");
   if (role === "SUPER_ADMIN") throw new HttpError(400, "Super Admin always has every permission.");
   const clean = [...new Set(perms)].filter((p) => PERMISSIONS[p]);
-  tx(() => {
-    sql("DELETE FROM admin_role_permissions WHERE role = ?").run(role);
-    for (const p of clean) sql("INSERT INTO admin_role_permissions (role, permission) VALUES (?, ?)").run(role, p);
+  await tx(async () => {
+    await sql("DELETE FROM admin_role_permissions WHERE role = ?").run(role);
+    for (const p of clean) await sql("INSERT INTO admin_role_permissions (role, permission) VALUES (?, ?)").run(role, p);
   });
   return clean;
 }
@@ -81,35 +81,35 @@ export const adminView = (a) => ({
 });
 
 /* ---------------- sessions ---------------- */
-export function startAdminSession(req, res, admin) {
+export async function startAdminSession(req, res, admin) {
   const token = crypto.randomBytes(32).toString("base64url");
   const t = now();
-  sql("INSERT INTO admin_sessions (token_hash, admin_id, expires_at, last_seen_at) VALUES (?, ?, ?, ?)").run(sha256(token), admin.id, t + ABSOLUTE_MS, t);
-  sql("UPDATE admin_users SET last_login_at = ? WHERE id = ?").run(t, admin.id);
+  await sql("INSERT INTO admin_sessions (token_hash, admin_id, expires_at, last_seen_at) VALUES (?, ?, ?, ?)").run(sha256(token), admin.id, t + ABSOLUTE_MS, t);
+  await sql("UPDATE admin_users SET last_login_at = ? WHERE id = ?").run(t, admin.id);
   // Browser-session cookie; the server enforces absolute + idle expiry.
   appendCookie(res, cookie(req, COOKIE, token, null).replace("SameSite=Lax", "SameSite=Strict"));
 }
-export function endAdminSession(req, res) {
+export async function endAdminSession(req, res) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
-  if (token) sql("DELETE FROM admin_sessions WHERE token_hash = ?").run(sha256(token));
+  if (token) await sql("DELETE FROM admin_sessions WHERE token_hash = ?").run(sha256(token));
   appendCookie(res, cookie(req, COOKIE, "", 0));
 }
 
 /** Resolves the signed-in admin (with permissions) or throws 401/403. */
-export function requireMgmt(req, permission = null) {
+export async function requireMgmt(req, permission = null) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   if (!token) throw new HttpError(401, "Please sign in to the Management website.", { code: "NO_SESSION" });
   const hash = sha256(token);
-  const s = sql("SELECT * FROM admin_sessions WHERE token_hash = ?").get(hash);
+  const s = await sql("SELECT * FROM admin_sessions WHERE token_hash = ?").get(hash);
   const t = now();
   if (!s || s.expires_at <= t || t - s.last_seen_at > IDLE_MS) {
-    if (s) sql("DELETE FROM admin_sessions WHERE token_hash = ?").run(hash);
+    if (s) await sql("DELETE FROM admin_sessions WHERE token_hash = ?").run(hash);
     throw new HttpError(401, "Your session has expired. Please sign in again.", { code: "SESSION_EXPIRED" });
   }
-  const a = sql("SELECT * FROM admin_users WHERE id = ?").get(s.admin_id);
+  const a = await sql("SELECT * FROM admin_users WHERE id = ?").get(s.admin_id);
   if (!a || a.status !== "ACTIVE") throw new HttpError(401, "This admin account is disabled.", { code: "DISABLED" });
-  if (t - s.last_seen_at > Math.min(60_000, IDLE_MS / 4)) sql("UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?").run(t, hash); // activity keeps the session alive
-  const admin = { ...a, permissions: permissionsFor(a.role) };
+  if (t - s.last_seen_at > Math.min(60_000, IDLE_MS / 4)) await sql("UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?").run(t, hash); // activity keeps the session alive
+  const admin = { ...a, permissions: await permissionsFor(a.role) };
   if (permission && !admin.permissions.includes(permission)) throw new HttpError(403, "You don't have permission to do that.", { code: "FORBIDDEN", permission });
   return admin;
 }
@@ -119,42 +119,46 @@ export function requirePermission(admin, permission) {
 }
 
 /* ---------------- setup, accounts, password reset ---------------- */
-export const needsSetup = () => sql("SELECT COUNT(*) AS n FROM admin_users").get().n === 0;
+export const needsSetup = async () => (await sql("SELECT COUNT(*) AS n FROM admin_users").get()).n === 0;
 
 export async function createAdmin({ name, email, password, role, region = null, mustChange = false }) {
   if (!ROLES[role]) throw new HttpError(400, "Unknown role.");
-  if (sql("SELECT 1 FROM admin_users WHERE email = ?").get(email)) throw new HttpError(409, "An admin with this email already exists.");
+  if (await sql("SELECT 1 FROM admin_users WHERE email = ?").get(email)) throw new HttpError(409, "An admin with this email already exists.");
   const id = newId();
-  sql("INSERT INTO admin_users (id, name, email, password_hash, role, region, status, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)")
+  await sql("INSERT INTO admin_users (id, name, email, password_hash, role, region, status, must_change_password, created_at) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)")
     .run(id, name, email, await hashPassword(password), role, region, mustChange ? 1 : 0, now());
-  return sql("SELECT * FROM admin_users WHERE id = ?").get(id);
+  return await sql("SELECT * FROM admin_users WHERE id = ?").get(id);
 }
 
 const RESET_TTL = 30 * 60_000;
 /** Creates a reset token. Without an email provider the link is written to the server log for an operator. */
-export function issuePasswordReset(admin) {
+export async function issuePasswordReset(admin) {
   const token = crypto.randomBytes(24).toString("base64url");
-  sql("INSERT INTO admin_password_resets (token_hash, admin_id, expires_at) VALUES (?, ?, ?)").run(sha256(token), admin.id, now() + RESET_TTL);
+  await sql("INSERT INTO admin_password_resets (token_hash, admin_id, expires_at) VALUES (?, ?, ?)").run(sha256(token), admin.id, now() + RESET_TTL);
   // No email provider is integrated yet, so the code always goes to the server log (never silently dropped).
   // To add email: send `token` to admin.email here, then remove this log line.
   console.log(`[management] Password reset requested for ${admin.email}. Reset code (valid 30 min): ${token}`);
 }
-export function consumePasswordReset(token) {
-  const row = sql("SELECT * FROM admin_password_resets WHERE token_hash = ?").get(sha256(String(token || "")));
+export async function consumePasswordReset(token) {
+  const row = await sql("SELECT * FROM admin_password_resets WHERE token_hash = ?").get(sha256(String(token || "")));
   if (!row || row.expires_at < now()) throw new HttpError(400, "This reset code is invalid or has expired.");
-  sql("DELETE FROM admin_password_resets WHERE admin_id = ?").run(row.admin_id);
+  await sql("DELETE FROM admin_password_resets WHERE admin_id = ?").run(row.admin_id);
   return row.admin_id;
 }
 
 /* ---------------- audit ---------------- */
-export function audit(admin, action, target = null, details = {}) {
-  sql("INSERT INTO admin_audit (admin_id, admin_name, action, target, details_json, at) VALUES (?, ?, ?, ?, ?, ?)")
+export async function audit(admin, action, target = null, details = {}) {
+  await sql("INSERT INTO admin_audit (admin_id, admin_name, action, target, details_json, at) VALUES (?, ?, ?, ?, ?, ?)")
     .run(admin?.id || null, admin?.name || "system", action, target, JSON.stringify(details), now());
 }
 
-setInterval(() => {
-  sql("DELETE FROM admin_sessions WHERE expires_at <= ? OR last_seen_at <= ?").run(now(), now() - IDLE_MS);
-  sql("DELETE FROM admin_password_resets WHERE expires_at <= ?").run(now());
+setInterval(async () => {
+  try {
+    await sql("DELETE FROM admin_sessions WHERE expires_at <= ? OR last_seen_at <= ?").run(now(), now() - IDLE_MS);
+    await sql("DELETE FROM admin_password_resets WHERE expires_at <= ?").run(now());
+  } catch (err) {
+    console.error("admin session cleanup failed:", err.message);
+  }
 }, 10 * 60 * 1000).unref();
 
 export { config };

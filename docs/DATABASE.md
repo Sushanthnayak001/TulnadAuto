@@ -1,6 +1,6 @@
 # TULNAD Database
 
-SQLite (`node:sqlite`, WAL mode) at `server/data/tulnad.db`. The schema is created in `server/lib/db.mjs` (`CREATE TABLE IF NOT EXISTS`), so it upgrades existing customer databases in place.
+PostgreSQL, reached only by the backend through `DATABASE_URL` in `server/.env`. The schema is defined as versioned migrations in `server/lib/migrations.mjs` and applied at start-up (never dropping data). Money columns are `NUMERIC(12,2)`, timestamps `BIGINT` epoch milliseconds, coordinates `DOUBLE PRECISION`. Connection, integrity rules, transactions, backups and test results: [DATABASE-CONNECTION-AND-INTEGRATION.md](DATABASE-CONNECTION-AND-INTEGRATION.md).
 
 ```mermaid
 erDiagram
@@ -26,7 +26,7 @@ erDiagram
 
 | Table | Key columns |
 | :--- | :--- |
-| `users` | `id`, `name`, `mobile` (unique), `email` (unique), `password_hash` (scrypt), `created_at` |
+| `users` | `id`, `name`, `mobile` (unique), `email` (unique), `password_hash` (scrypt), `preferences_json` (emergency contacts), `created_at` |
 | `sessions` | `token_hash` (SHA-256), `user_id`, `expires_at` |
 | `otps` | `mobile` = lookup key (`<mobile>` for customer login, `captain:<purpose>:<mobile>` for captain flows), `code_hash`, `expires_at`, `attempts` |
 | `places` | `id`, `user_id`, `name`, `address`, `category`, `lat`, `lng`, `photo_file`, `photo_version` |
@@ -46,7 +46,7 @@ erDiagram
 
 | Table | Key columns |
 | :--- | :--- |
-| `bookings` | `code` (unique `TN######`), `customer_id`, `captain_id`, `vehicle`, pickup/drop address + `lat`/`lng`, `stops_json`, estimate (`est_distance_km`, `est_duration_min`, `est_fare`, `est_fare_json`), `payment_method`, `payment_status`, `instructions`, `status`, `otp`, `otp_attempts`, `otp_locked_until`, `request_key` (unique per customer), `scheduled_for`, status timestamps, cancellation (`cancelled_by`, `cancel_reason`, `cancel_fee`), final (`final_distance_km`, `final_duration_min`, `final_fare`, `final_fare_json`, `commission`, `captain_earning`), `rating`, `feedback` |
+| `bookings` | `code` (unique `TN######`), `customer_id`, `captain_id`, `vehicle`, pickup/drop address + `lat`/`lng`, `stops_json`, estimate (`est_distance_km`, `est_duration_min`, `est_fare`, `est_fare_json`), `payment_method`, `payment_status`, `instructions`, `status`, `otp`, `otp_attempts`, `otp_locked_until`, `request_key` (unique per customer), `scheduled_for`, status timestamps, cancellation (`cancelled_by`, `cancel_reason`, `cancel_fee`), final (`final_distance_km`, `final_duration_min`, `final_fare`, `final_fare_json`, `commission`, `captain_earning`, `platform_fee`), `rating`, `feedback`. `stops_json` holds `[{address, lat, lng}]` (older bookings may hold plain addresses) |
 | `booking_events` | `booking_id`, `status`, `actor` (`customer`, `captain`, `system`), `note`, `at` (audit trail / timeline) |
 | `ride_offers` | `booking_id` + `captain_id` (unique), `status` (`OFFERED`, `ACCEPTED`, `REJECTED`, `EXPIRED`, `CLOSED`, `CANCELLED_BY_CAPTAIN`), `distance_km`, `eta_min`, `offered_at`, `expires_at` |
 | `ride_track` | `booking_id`, `phase`, `lat`, `lng`, `accuracy`, `at` |
@@ -62,7 +62,7 @@ erDiagram
 | `admin_password_resets` | `token_hash`, `admin_id`, `expires_at` |
 | `admin_audit` | `admin_id`, `admin_name`, `action`, `target`, `details_json` (old and new values), `at` |
 | `platform_settings` | `key` (`dispatch`, `ride`, `visibility`, `serviceAreas`, `autoDispatchEnabled`), `value_json`, `updated_by` |
-| `vehicle_categories` | `key`, `label`, `enabled`, `base_fare`, `per_km`, `per_min`, `min_fare`, `waiting_per_min`, `free_waiting_min`, `cancel_fee`, `night_multiplier/start/end`, `surge_multiplier`, `peak_windows_json`, `match_radius_km`, `requires_permit` |
+| `vehicle_categories` | `key`, `label`, `enabled`, `base_fare`, `per_km`, `per_min`, `min_fare`, `waiting_per_min`, `free_waiting_min`, `cancel_fee`, `night_multiplier/start/end`, `surge_multiplier`, `peak_windows_json`, `match_radius_km`, `requires_permit`, `stop_fee` |
 | `pricing_history` | `entity` (category key, `commission`, `serviceAreas`…), `admin_id`, `admin_name`, `old_json`, `new_json`, `at` |
 | `promotions` | `code`, `discount_type`, `value`, `min_fare`, `max_discount`, `starts_at`, `ends_at`, `vehicles_json` (empty = all), `eligibility` (`ALL`, `NEW_CUSTOMERS`), `usage_limit`, `per_customer_limit`, `enabled` |
 | `promo_redemptions` | `promo_id`, `booking_id` (unique), `customer_id`, `discount`, `status` (`RESERVED`, `REDEEMED`, `RELEASED`) |
@@ -81,6 +81,8 @@ Columns added to existing tables: `users.status/status_reason`; `bookings.promo_
 | `notifications` | `recipient_role`, `recipient_id`, `type`, `title`, `body`, `data_json`, `dedupe_key` (unique per recipient), `read_at` |
 | `sos_events` | `role`, `actor_id`, `booking_id`, `lat`, `lng`, `note`, `status` |
 | `support_tickets` | Support cases: `code` (`CS-00001`), `role`, `actor_id`, `category`, `priority`, `subject`, `message`, `status` (`OPEN`, `IN_PROGRESS`, `ESCALATED`, `RESOLVED`, `CLOSED`), `assigned_admin_id`, `resolution` |
+| `customer_wallet_ledger` | Customer wallet: `type` (`TOPUP`, `RIDE_PAYMENT`, `REFUND`, `ADJUSTMENT`), `amount` (₹, signed), `booking_id`, `reference`, `dedupe_key` (unique per customer). Balance = `SUM(amount)`; a wallet-paid ride is debited in the completion transaction |
+| `schema_migrations` | Applied migration versions |
 
 Files live under `server/data/uploads/`:
 - customers: `<userId>/…`

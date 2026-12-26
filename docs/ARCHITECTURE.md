@@ -14,7 +14,7 @@ flowchart LR
     WS["WebSocket hub\n/ws?role=customer|captain|admin"]
     DISPATCH["Dispatch engine\n(tick every 1 s)"]
   end
-  DB[("SQLite (WAL)\nserver/data/tulnad.db")]
+  DB[("PostgreSQL\nDATABASE_URL (server/.env)")]
   FILES[("Private uploads\nserver/data/uploads/")]
   G["Google Maps Platform\n(client-side)"]
   CW <-->|fetch + cookies| API
@@ -60,6 +60,6 @@ flowchart LR
 
 ## Known limits
 
-- One Node process (SQLite, in-memory WebSocket registry and rate limiter). Scaling past one instance needs a shared store such as Postgres/Redis and pub/sub for WebSocket fan-out.
+- One Node process (in-memory WebSocket registry and rate limiter). The PostgreSQL database already supports several backend instances; scaling out also needs pub/sub (for example Redis) for WebSocket fan-out and shared rate limits. See [DATABASE-CONNECTION-AND-INTEGRATION.md](DATABASE-CONNECTION-AND-INTEGRATION.md).
 - Browser GPS stops when the captain's tab is closed or backgrounded on many phones. A native app is planned.
 - SMS, email, payments and payouts, masked calling and emergency dispatch are not connected (see README §2). Payouts and refunds are recorded only when staff enter a real reference.

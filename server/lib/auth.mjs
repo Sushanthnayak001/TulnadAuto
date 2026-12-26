@@ -30,22 +30,22 @@ export const DUMMY_HASH = await hashPassword(crypto.randomBytes(12).toString("he
 const OTP_TTL_MS = 5 * 60_000;
 
 /** Issues a 6-digit code for `key`. Returns the code only when no SMS gateway is configured (demo mode). */
-export function issueOtp(key) {
+export async function issueOtp(key) {
   const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
-  sql("INSERT INTO otps (mobile, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT(mobile) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0")
+  await sql("INSERT INTO otps (mobile, code_hash, expires_at, attempts) VALUES (?, ?, ?, 0) ON CONFLICT(mobile) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0")
     .run(key, sha256(`${key}:${code}`), now() + OTP_TTL_MS);
   // When an SMS gateway is wired in, send `code` to the phone here instead of returning it.
   return config.smsConfigured ? undefined : code;
 }
 /** Verifies and consumes a code. Throws a user-facing error when it is wrong or expired. */
-export function consumeOtp(key, code) {
-  const otp = sql("SELECT * FROM otps WHERE mobile = ?").get(key);
+export async function consumeOtp(key, code) {
+  const otp = await sql("SELECT * FROM otps WHERE mobile = ?").get(key);
   if (!otp || otp.expires_at < now()) throw new HttpError(400, "This code has expired. Please request a new one.");
   if (otp.attempts >= 5) throw new HttpError(429, "Too many incorrect codes. Please request a new one.");
-  sql("UPDATE otps SET attempts = attempts + 1 WHERE mobile = ?").run(key);
+  await sql("UPDATE otps SET attempts = attempts + 1 WHERE mobile = ?").run(key);
   const clean = String(code ?? "").replace(/\D/g, "");
   if (sha256(`${key}:${clean}`) !== otp.code_hash) throw new HttpError(400, "That code is incorrect.");
-  sql("DELETE FROM otps WHERE mobile = ?").run(key);
+  await sql("DELETE FROM otps WHERE mobile = ?").run(key);
 }
 
 /* ---------------- sessions ---------------- */
@@ -78,33 +78,33 @@ export const sessionCookieName = (role) => ROLES[role].cookie;
 /**
  * Starts a session. remember=false gives a browser-session cookie with a 12-hour server-side expiry.
  */
-export function startSession(req, res, role, accountId, { remember = true } = {}) {
+export async function startSession(req, res, role, accountId, { remember = true } = {}) {
   const r = ROLES[role];
   const token = crypto.randomBytes(32).toString("base64url");
   const ttlMs = remember ? SESSION_DAYS * 86400_000 : 12 * 3600_000;
-  sql(r.insert).run(sha256(token), accountId, now() + ttlMs);
+  await sql(r.insert).run(sha256(token), accountId, now() + ttlMs);
   appendCookie(res, cookie(req, r.cookie, token, remember ? SESSION_DAYS * 86400 : null));
 }
-export function endSession(req, res, role) {
+export async function endSession(req, res, role) {
   const r = ROLES[role];
   const token = parseCookies(req.headers.cookie)[r.cookie];
-  if (token) sql(r.remove).run(sha256(token));
+  if (token) await sql(r.remove).run(sha256(token));
   appendCookie(res, cookie(req, r.cookie, "", 0));
 }
-export function sessionAccount(req, role) {
+export async function sessionAccount(req, role) {
   const r = ROLES[role];
   const token = parseCookies(req.headers.cookie)[r.cookie];
   if (!token) return null;
-  return sql(r.lookup).get(sha256(token), now()) || null;
+  return await sql(r.lookup).get(sha256(token), now()) || null;
 }
-export function requireCustomer(req) {
-  const user = sessionAccount(req, "customer");
+export async function requireCustomer(req) {
+  const user = await sessionAccount(req, "customer");
   if (!user) throw new HttpError(401, "Please log in to continue.");
   if (user.status === "SUSPENDED") throw new HttpError(403, "Your Tulnad account is suspended. Please contact support.", { code: "ACCOUNT_SUSPENDED" });
   return user;
 }
-export function requireCaptain(req) {
-  const captain = sessionAccount(req, "captain");
+export async function requireCaptain(req) {
+  const captain = await sessionAccount(req, "captain");
   if (!captain) throw new HttpError(401, "Please log in to your captain account.");
   return captain;
 }
@@ -116,8 +116,12 @@ export function requireAdmin(req) {
   if (!given || !crypto.timingSafeEqual(a, b)) throw new HttpError(401, "Management key required.");
 }
 
-setInterval(() => {
-  sql(ROLES.customer.purge).run(now());
-  sql(ROLES.captain.purge).run(now());
-  sql(ROLES.admin.purge).run(now());
+setInterval(async () => {
+  try {
+    await sql(ROLES.customer.purge).run(now());
+    await sql(ROLES.captain.purge).run(now());
+    await sql(ROLES.admin.purge).run(now());
+  } catch (err) {
+    console.error("session cleanup failed:", err.message);
+  }
 }, 10 * 60 * 1000).unref();

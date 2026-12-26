@@ -63,6 +63,8 @@ export type Offer = {
   pickup: GeoPoint;
   destination: GeoPoint;
   stops: string[];
+  /** Exact stop coordinates (null only on old bookings that stored text). */
+  stopPoints?: StopPoint[];
   distanceToPickupKm: number;
   etaToPickupMin: number;
   tripDistanceKm: number;
@@ -88,6 +90,7 @@ export type Ride = {
   pickup?: GeoPoint;
   destination?: GeoPoint;
   stops?: string[];
+  stopPoints?: StopPoint[];
   estimate?: { distanceKm: number; durationMin: number; fare: number; breakdown: Fare };
   final?: { distanceKm: number; durationMin: number; fare: number; breakdown: Fare } | null;
   paymentMethod?: string;
@@ -147,6 +150,8 @@ export type OpenRequest = {
   pickup: GeoPoint;
   destination: GeoPoint;
   stops: string[];
+  /** Exact stop coordinates (null only on old bookings that stored text). */
+  stopPoints?: StopPoint[];
   distanceToPickupKm: number;
   straightLineKm: number;
   etaToPickupMin: number;
@@ -161,3 +166,5 @@ export type OpenRequest = {
   outsideRadius: boolean;
   offeredToYou: { offerId: string; expiresAt: number } | null;
 };
+
+export type StopPoint = { address: string; lat: number | null; lng: number | null };

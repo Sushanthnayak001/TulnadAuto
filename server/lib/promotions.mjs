@@ -47,9 +47,9 @@ export function validatePromo(input, existing = null) {
   };
 }
 
-export const promoView = (p) => {
-  const used = sql("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status = 'REDEEMED' THEN discount END), 0) AS given FROM promo_redemptions WHERE promo_id = ? AND status != 'RELEASED'").get(p.id);
-  const redeemed = sql("SELECT COUNT(*) AS n FROM promo_redemptions WHERE promo_id = ? AND status = 'REDEEMED'").get(p.id).n;
+export const promoView = async (p) => {
+  const used = await sql("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN status = 'REDEEMED' THEN discount END), 0) AS given FROM promo_redemptions WHERE promo_id = ? AND status != 'RELEASED'").get(p.id);
+  const redeemed = (await sql("SELECT COUNT(*) AS n FROM promo_redemptions WHERE promo_id = ? AND status = 'REDEEMED'").get(p.id)).n;
   const t = now();
   return {
     id: p.id, code: p.code, description: p.description, discountType: p.discount_type, value: p.value, minFare: p.min_fare,
@@ -60,25 +60,25 @@ export const promoView = (p) => {
   };
 };
 
-export function createPromo(input, adminName) {
+export async function createPromo(input, adminName) {
   const v = validatePromo(input);
-  if (sql("SELECT 1 FROM promotions WHERE code = ?").get(v.code)) throw new HttpError(409, "A promotion with this code already exists.");
+  if (await sql("SELECT 1 FROM promotions WHERE code = ?").get(v.code)) throw new HttpError(409, "A promotion with this code already exists.");
   const id = newId();
-  sql(`INSERT INTO promotions (id, code, description, discount_type, value, min_fare, max_discount, starts_at, ends_at, usage_limit, per_customer_limit, eligibility, vehicles_json, enabled, created_by, created_at)
+  await sql(`INSERT INTO promotions (id, code, description, discount_type, value, min_fare, max_discount, starts_at, ends_at, usage_limit, per_customer_limit, eligibility, vehicles_json, enabled, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(id, v.code, v.description, v.discount_type, v.value, v.min_fare, v.max_discount, v.starts_at, v.ends_at, v.usage_limit, v.per_customer_limit, v.eligibility, v.vehicles_json, v.enabled, adminName, now());
-  return sql("SELECT * FROM promotions WHERE id = ?").get(id);
+  return await sql("SELECT * FROM promotions WHERE id = ?").get(id);
 }
-export function updatePromo(id, input) {
-  const existing = sql("SELECT * FROM promotions WHERE id = ?").get(id);
+export async function updatePromo(id, input) {
+  const existing = await sql("SELECT * FROM promotions WHERE id = ?").get(id);
   if (!existing) throw new HttpError(404, "Promotion not found.");
   const v = validatePromo(input, existing);
-  const clash = sql("SELECT id FROM promotions WHERE code = ?").get(v.code);
+  const clash = await sql("SELECT id FROM promotions WHERE code = ?").get(v.code);
   if (clash && clash.id !== id) throw new HttpError(409, "Another promotion uses this code.");
-  sql(`UPDATE promotions SET code = ?, description = ?, discount_type = ?, value = ?, min_fare = ?, max_discount = ?, starts_at = ?, ends_at = ?, usage_limit = ?,
+  await sql(`UPDATE promotions SET code = ?, description = ?, discount_type = ?, value = ?, min_fare = ?, max_discount = ?, starts_at = ?, ends_at = ?, usage_limit = ?,
        per_customer_limit = ?, eligibility = ?, vehicles_json = ?, enabled = ? WHERE id = ?`)
     .run(v.code, v.description, v.discount_type, v.value, v.min_fare, v.max_discount, v.starts_at, v.ends_at, v.usage_limit, v.per_customer_limit, v.eligibility, v.vehicles_json, v.enabled, id);
-  return { before: existing, after: sql("SELECT * FROM promotions WHERE id = ?").get(id) };
+  return { before: existing, after: await sql("SELECT * FROM promotions WHERE id = ?").get(id) };
 }
 
 export function discountFor(promo, fare) {
@@ -91,9 +91,9 @@ export function discountFor(promo, fare) {
  * Checks a code for a customer, vehicle and fare. Returns { promo, discount } or throws a friendly error.
  * excludeBookingId: ignore that booking's own reservation (used when recalculating at completion).
  */
-export function evaluatePromo(codeInput, customerId, vehicle, fare, { excludeBookingId = null } = {}) {
+export async function evaluatePromo(codeInput, customerId, vehicle, fare, { excludeBookingId = null } = {}) {
   const code = String(codeInput || "").trim().toUpperCase();
-  const promo = sql("SELECT * FROM promotions WHERE code = ?").get(code);
+  const promo = await sql("SELECT * FROM promotions WHERE code = ?").get(code);
   const t = now();
   if (!promo || !promo.enabled) throw new HttpError(400, "That promo code isn't valid.");
   if (promo.starts_at && promo.starts_at > t) throw new HttpError(400, "That promo code isn't active yet.");
@@ -101,29 +101,29 @@ export function evaluatePromo(codeInput, customerId, vehicle, fare, { excludeBoo
   const vehicles = JSON.parse(promo.vehicles_json);
   if (vehicles.length && !vehicles.includes(vehicle)) throw new HttpError(400, `That code works only for ${vehicles.join(", ")}.`);
   if (fare < promo.min_fare) throw new HttpError(400, `That code needs a ride of at least ₹${promo.min_fare}.`);
-  const used = sql("SELECT COUNT(*) AS n FROM promo_redemptions WHERE promo_id = ? AND status != 'RELEASED' AND booking_id IS NOT ?").get(promo.id, excludeBookingId).n;
+  const used = (await sql("SELECT COUNT(*) AS n FROM promo_redemptions WHERE promo_id = ? AND status != 'RELEASED' AND booking_id IS DISTINCT FROM ?::text").get(promo.id, excludeBookingId)).n;
   if (promo.usage_limit && used >= promo.usage_limit) throw new HttpError(400, "That promo code has reached its usage limit.");
-  const mine = sql("SELECT COUNT(*) AS n FROM promo_redemptions WHERE promo_id = ? AND customer_id = ? AND status != 'RELEASED' AND booking_id IS NOT ?").get(promo.id, customerId, excludeBookingId).n;
+  const mine = (await sql("SELECT COUNT(*) AS n FROM promo_redemptions WHERE promo_id = ? AND customer_id = ? AND status != 'RELEASED' AND booking_id IS DISTINCT FROM ?::text").get(promo.id, customerId, excludeBookingId)).n;
   if (mine >= promo.per_customer_limit) throw new HttpError(400, "You've already used this promo code.");
   if (promo.eligibility === "NEW_CUSTOMERS") {
-    const rides = sql("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND status = 'RIDE_COMPLETED'").get(customerId).n;
+    const rides = (await sql("SELECT COUNT(*) AS n FROM bookings WHERE customer_id = ? AND status = 'RIDE_COMPLETED'").get(customerId)).n;
     if (rides > 0) throw new HttpError(400, "That code is for first rides only.");
   }
   return { promo, discount: discountFor(promo, fare) };
 }
 
-export function reserve(promo, bookingId, customerId, discount) {
-  sql("INSERT INTO promo_redemptions (promo_id, booking_id, customer_id, discount, status, at) VALUES (?, ?, ?, ?, 'RESERVED', ?)").run(promo.id, bookingId, customerId, discount, now());
+export async function reserve(promo, bookingId, customerId, discount) {
+  await sql("INSERT INTO promo_redemptions (promo_id, booking_id, customer_id, discount, status, at) VALUES (?, ?, ?, ?, 'RESERVED', ?)").run(promo.id, bookingId, customerId, discount, now());
 }
-export function release(bookingId) {
-  sql("UPDATE promo_redemptions SET status = 'RELEASED' WHERE booking_id = ? AND status = 'RESERVED'").run(bookingId);
+export async function release(bookingId) {
+  await sql("UPDATE promo_redemptions SET status = 'RELEASED' WHERE booking_id = ? AND status = 'RESERVED'").run(bookingId);
 }
 /** Recalculates the discount on the final fare (still honouring min fare / caps). Returns the discount. */
-export function redeem(bookingId, finalFare) {
-  const r = sql("SELECT r.*, p.* , r.id AS rid FROM promo_redemptions r JOIN promotions p ON p.id = r.promo_id WHERE r.booking_id = ? AND r.status = 'RESERVED'").get(bookingId);
+export async function redeem(bookingId, finalFare) {
+  const r = await sql("SELECT r.*, p.* , r.id AS rid FROM promo_redemptions r JOIN promotions p ON p.id = r.promo_id WHERE r.booking_id = ? AND r.status = 'RESERVED'").get(bookingId);
   if (!r) return 0;
   const discount = finalFare >= r.min_fare ? discountFor(r, finalFare) : 0;
-  sql("UPDATE promo_redemptions SET status = 'REDEEMED', discount = ? WHERE id = ?").run(discount, r.rid);
+  await sql("UPDATE promo_redemptions SET status = 'REDEEMED', discount = ? WHERE id = ?").run(discount, r.rid);
   return discount;
 }
-export const activePromotions = () => sql("SELECT * FROM promotions WHERE enabled = 1 AND (starts_at IS NULL OR starts_at <= ?) AND (ends_at IS NULL OR ends_at > ?) ORDER BY created_at DESC").all(now(), now()).map(promoView).filter((p) => p.live);
+export const activePromotions = async () => (await Promise.all((await sql("SELECT * FROM promotions WHERE enabled = 1 AND (starts_at IS NULL OR starts_at <= ?) AND (ends_at IS NULL OR ends_at > ?) ORDER BY created_at DESC").all(now(), now())).map(promoView))).filter((p) => p.live);

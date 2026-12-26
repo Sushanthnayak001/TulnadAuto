@@ -3,7 +3,7 @@
 import { config } from "./config.mjs";
 import { sql } from "./db.mjs";
 import { HttpError, now, cleanText } from "./http.mjs";
-import { computeFare, haversineKm, RATES, PLATFORM_FEE } from "../../shared/fare.js";
+import { computeFare, haversineKm, RATES } from "../../shared/fare.js";
 
 const SEED = [
   { key: "Tulnad Bike", label: "Bike", description: "Quick & affordable two-wheeler", capacity: 1, min: 30, wait: 1, cancel: 20, permit: 0, order: 1 },
@@ -12,11 +12,11 @@ const SEED = [
 ];
 
 /** First run: create the three standard categories from the original tariff. */
-export function seedCategories() {
-  if (sql("SELECT COUNT(*) AS n FROM vehicle_categories").get().n) return;
+export async function seedCategories() {
+  if ((await sql("SELECT COUNT(*) AS n FROM vehicle_categories").get()).n) return;
   for (const c of SEED) {
     const r = RATES[c.key];
-    sql(`INSERT INTO vehicle_categories (key, label, description, enabled, sort_order, capacity, base_fare, per_km, per_min, min_fare,
+    await sql(`INSERT INTO vehicle_categories (key, label, description, enabled, sort_order, capacity, base_fare, per_km, per_min, min_fare,
          waiting_per_min, free_waiting_min, cancel_fee, night_multiplier, requires_permit, updated_at)
          VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 3, ?, 1, ?, ?)`)
       .run(c.key, c.label, c.description, c.order, c.capacity, r.base, r.perKm, r.perMin, c.min, c.wait, c.cancel, c.permit, now());
@@ -36,6 +36,7 @@ export const categoryView = (c) => ({
   minFare: c.min_fare,
   waitingPerMin: c.waiting_per_min,
   freeWaitingMin: c.free_waiting_min,
+  stopFee: c.stop_fee ?? 15,
   cancelFee: c.cancel_fee,
   nightMultiplier: c.night_multiplier,
   nightStart: c.night_start,
@@ -47,15 +48,15 @@ export const categoryView = (c) => ({
   updatedAt: c.updated_at,
 });
 
-export const listCategories = ({ enabledOnly = false } = {}) =>
-  sql(`SELECT * FROM vehicle_categories ${enabledOnly ? "WHERE enabled = 1" : ""} ORDER BY sort_order, key`).all().map(categoryView);
-export const getCategoryRow = (key) => sql("SELECT * FROM vehicle_categories WHERE key = ?").get(key) || null;
-export const enabledCategoryKeys = () => sql("SELECT key FROM vehicle_categories WHERE enabled = 1 ORDER BY sort_order").all().map((r) => r.key);
+export const listCategories = async ({ enabledOnly = false } = {}) =>
+  (await sql(`SELECT * FROM vehicle_categories ${enabledOnly ? "WHERE enabled = 1" : ""} ORDER BY sort_order, key`).all()).map(categoryView);
+export const getCategoryRow = async (key) => await sql("SELECT * FROM vehicle_categories WHERE key = ?").get(key) || null;
+export const enabledCategoryKeys = async () => (await sql("SELECT key FROM vehicle_categories WHERE enabled = 1 ORDER BY sort_order").all()).map((r) => r.key);
 
 /** Throws unless the category exists and is enabled. */
-export function requireEnabledCategory(key) {
-  const row = typeof key === "string" ? getCategoryRow(key) : null;
-  if (!row) throw new HttpError(400, `Choose a vehicle: ${enabledCategoryKeys().join(", ")}.`);
+export async function requireEnabledCategory(key) {
+  const row = typeof key === "string" ? await getCategoryRow(key) : null;
+  if (!row) throw new HttpError(400, `Choose a vehicle: ${(await enabledCategoryKeys()).join(", ")}.`);
   if (!row.enabled) throw new HttpError(400, `${row.label} rides are not available right now.`);
   return row;
 }
@@ -82,27 +83,36 @@ export function areaFor(point) {
   return config.serviceAreas.find((a) => a.enabled && haversineKm(a.center, point) <= a.radiusKm) || null;
 }
 
+/** Which multipliers apply right now, for the customer's itemised fare (night, peak, surge, service area). */
+export function surchargeParts(row, at = now(), area = null) {
+  const mins = minutesIST(at);
+  const parts = [];
+  if (row.night_multiplier > 1 && inWindow(mins, row.night_start, row.night_end)) parts.push({ label: `Night charge (${row.night_start}–${row.night_end})`, multiplier: Number(row.night_multiplier) });
+  const peaks = JSON.parse(row.peak_windows_json || "[]").filter((p) => inWindow(mins, p.start, p.end));
+  if (peaks.length) {
+    const top = peaks.reduce((a, b) => (Number(b.multiplier) > Number(a.multiplier) ? b : a));
+    if (Number(top.multiplier) > 1) parts.push({ label: `Peak hours (${top.start}–${top.end})`, multiplier: Number(top.multiplier) });
+  }
+  if (row.surge_multiplier > 1) parts.push({ label: "High demand", multiplier: Number(row.surge_multiplier) });
+  if (area?.fareMultiplier && area.fareMultiplier !== 1) parts.push({ label: `${area.name.split(" (")[0]} area`, multiplier: Number(area.fareMultiplier) });
+  return parts;
+}
+
 /** Combined price multiplier: night × peak window × manual surge × service-area multiplier. */
 export function multiplierFor(row, at = now(), area = null) {
-  const mins = minutesIST(at);
-  let m = 1;
-  if (row.night_multiplier > 1 && inWindow(mins, row.night_start, row.night_end)) m *= row.night_multiplier;
-  const peaks = JSON.parse(row.peak_windows_json || "[]").filter((p) => inWindow(mins, p.start, p.end));
-  if (peaks.length) m *= Math.max(...peaks.map((p) => Number(p.multiplier) || 1));
-  m *= row.surge_multiplier || 1;
-  m *= area?.fareMultiplier || 1;
-  return m;
+  return surchargeParts(row, at, area).reduce((m, p) => m * p.multiplier, 1);
 }
 
 /** Authoritative fare for a category. */
-export function quoteFare(categoryKey, distanceKm, durationMin, { stops = 0, waitingMin = 0, at = now(), area = null, row = null } = {}) {
-  const r = row || getCategoryRow(categoryKey);
+export async function quoteFare(categoryKey, distanceKm, durationMin, { stops = 0, waitingMin = 0, at = now(), area = null, row = null } = {}) {
+  const r = row || await getCategoryRow(categoryKey);
   if (!r) throw new HttpError(400, "Unknown vehicle category.");
-  return computeFare(
+  const fare = computeFare(
     { baseFare: r.base_fare, perKm: r.per_km, perMin: r.per_min, minFare: r.min_fare, waitingPerMin: r.waiting_per_min, freeWaitingMin: r.free_waiting_min },
     distanceKm, durationMin,
-    { stops, waitingMin, multiplier: multiplierFor(r, at, area), platformFee: PLATFORM_FEE },
+    { stops, waitingMin, multiplier: multiplierFor(r, at, area), platformFee: config.ride.platformFee, stopFee: Number(r.stop_fee ?? 15) },
   );
+  return { ...fare, surcharges: surchargeParts(r, at, area), stopFeeEach: Number(r.stop_fee ?? 15), rates: { baseFare: Number(r.base_fare), perKm: Number(r.per_km), perMin: Number(r.per_min), minFare: Number(r.min_fare) } };
 }
 
 /* ---------------- admin edits ---------------- */
@@ -134,6 +144,7 @@ export function validateCategory(input, existing = null) {
     min_fare: n(get("minFare", e.minFare ?? 0), "Minimum fare", 0, 5000),
     waiting_per_min: n(get("waitingPerMin", e.waitingPerMin ?? 0), "Waiting charge", 0, 100),
     free_waiting_min: n(get("freeWaitingMin", e.freeWaitingMin ?? 3), "Free waiting minutes", 0, 60),
+    stop_fee: n(get("stopFee", e.stopFee ?? 15), "Additional stop charge", 0, 500),
     cancel_fee: n(get("cancelFee", e.cancelFee ?? 25), "Cancellation charge", 0, 1000),
     night_multiplier: n(get("nightMultiplier", e.nightMultiplier ?? 1), "Night multiplier", 1, 3),
     night_start: hm(get("nightStart", e.nightStart || "22:00"), "Night start"),
@@ -146,14 +157,15 @@ export function validateCategory(input, existing = null) {
 }
 
 /** Example fares for a proposed rule set, shown before saving. */
-export function previewFares(categoryKey, input) {
-  const existing = categoryKey ? getCategoryRow(categoryKey) : null;
+export async function previewFares(categoryKey, input) {
+  const existing = categoryKey ? await getCategoryRow(categoryKey) : null;
   const v = validateCategory(input, existing);
   const row = { ...v };
   const trips = [{ label: "Short city hop", km: 3, min: 12 }, { label: "Typical trip", km: 8, min: 25 }, { label: "Long trip", km: 20, min: 50 }];
   const dayAt = Date.UTC(2026, 0, 15, 6, 30); // 12:00 IST
   const nightAt = dayAt + 11 * 3600_000; // 23:00 IST
-  const fare = (r, t, at) => computeFare({ baseFare: r.base_fare, perKm: r.per_km, perMin: r.per_min, minFare: r.min_fare, waitingPerMin: r.waiting_per_min, freeWaitingMin: r.free_waiting_min }, t.km, t.min, { multiplier: multiplierFor(r, at), platformFee: PLATFORM_FEE });
+  const fare = (r, t, at) => computeFare({ baseFare: r.base_fare, perKm: r.per_km, perMin: r.per_min, minFare: r.min_fare, waitingPerMin: r.waiting_per_min, freeWaitingMin: r.free_waiting_min }, t.km, t.min, { stops: t.stops || 0, multiplier: multiplierFor(r, at), platformFee: config.ride.platformFee, stopFee: Number(r.stop_fee ?? 15) });
+  trips.push({ label: "Typical trip + 1 stop", km: 9, min: 30, stops: 1 });
   return trips.map((t) => ({
     ...t,
     proposed: fare(row, t, dayAt),

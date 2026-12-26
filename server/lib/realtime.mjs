@@ -35,12 +35,19 @@ function originAllowed(req) {
 }
 
 export function attachRealtime(server) {
-  server.on("upgrade", (req, socket, head) => {
+  server.on("upgrade", async (req, socket, head) => {
     const url = new URL(req.url || "/", "http://localhost");
     if (url.pathname !== "/ws") return socket.destroy();
     const requested = url.searchParams.get("role");
     const role = requested === "captain" || requested === "admin" ? requested : "customer";
-    const account = originAllowed(req) ? sessionAccount(req, role) : null;
+    let account = null;
+    try {
+      account = originAllowed(req) ? await sessionAccount(req, role) : null;
+    } catch (err) {
+      console.error("websocket auth failed:", err.message);
+      socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      return socket.destroy();
+    }
     if (!account) {
       socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
       return socket.destroy();
@@ -62,11 +69,9 @@ export function attachRealtime(server) {
           return;
         }
         if (msg?.type === "ping") return safeSend(ws, { type: "pong", data: { at: Date.now() } });
-        try {
-          messageHandler(ws, msg);
-        } catch (err) {
-          safeSend(ws, { type: "error", data: { message: err.message || "Message rejected." } });
-        }
+        Promise.resolve()
+          .then(() => messageHandler(ws, msg))
+          .catch((err) => safeSend(ws, { type: "error", data: { message: err.message || "Message rejected." } }));
       });
       ws.on("close", () => {
         const set = clients.get(key);

@@ -8,7 +8,7 @@ The Captain website has **no backend of its own**. It talks to the same shared s
 Customer website ──┐                   ┌── Captain website
   (book, track)    │   REST + WebSocket │   (accept, navigate, earn)
                    └──► server/ ◄───────┘
-                        SQLite · dispatch engine · /ws hub
+                        PostgreSQL · dispatch engine · /ws hub
 ```
 
 ---
@@ -345,7 +345,8 @@ The Captain website reads `VITE_GOOGLE_MAPS_API_KEY` from **`Customer/.env`**, t
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `PORT` | `5180` | API port |
-| `TULNAD_DATA_DIR` | `server/data` | SQLite database + uploads |
+| `DATABASE_URL` | (required) | PostgreSQL connection string, in `server/.env` |
+| `TULNAD_DATA_DIR` | `server/data` | Uploaded documents and photos |
 | `ADMIN_KEY` | random per run | Management console key (set a long random value in production) |
 | `COOKIE_SECURE` | `false` | `true` behind HTTPS |
 | `ALLOWED_ORIGINS` | – | Extra origins allowed to open WebSockets (comma separated) |
@@ -403,7 +404,7 @@ A browser end-to-end run also drove both websites in Chrome, with emulated GPS, 
    - the API at `/api`
    - WebSockets at `/ws`
 3. Put it behind HTTPS (Nginx/Caddy/load balancer) with WebSocket upgrade enabled, and set `COOKIE_SECURE=true`. Also set a strong `ADMIN_KEY`.
-4. Mount a persistent volume at `TULNAD_DATA_DIR`. It holds the SQLite database and uploaded documents, so back it up.
+4. Set `DATABASE_URL` (PostgreSQL) and mount a persistent volume at `TULNAD_DATA_DIR` for uploaded documents. Back up both.
 5. Add the production origin(s) to the Google Maps key's referrer restrictions **before** building.
 
 If you host the two websites on different domains, add them to `ALLOWED_ORIGINS` and serve `/api` and `/ws` from the same origin as each site (for example with a reverse proxy), so the session cookies stay first-party.

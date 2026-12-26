@@ -47,6 +47,9 @@ async function request<T>(method: string, url: string, body?: unknown, contentTy
   return data as T;
 }
 
+export type EmergencyContact = { name: string; mobile: string };
+export type Preferences = { emergencyContacts: EmergencyContact[] };
+
 export const api = {
   me: () => request<{ user: User }>("GET", "/api/auth/me").then((r) => r.user),
   register: (input: { name: string; mobile: string; email: string; password: string }) =>
@@ -59,6 +62,11 @@ export const api = {
   logout: () => request<{ ok: true }>("POST", "/api/auth/logout"),
   updateMe: (input: { name: string; mobile: string; email: string }) =>
     request<{ user: User }>("PATCH", "/api/me", input).then((r) => r.user),
+  forgotPassword: (mobile: string) => request<{ sent: boolean; demoCode?: string }>("POST", "/api/auth/password/forgot", { mobile }),
+  resetPassword: (mobile: string, code: string, password: string) => request<{ ok: true }>("POST", "/api/auth/password/reset", { mobile, code, password }),
+  changePassword: (current: string, password: string) => request<{ ok: true }>("POST", "/api/me/password", { current, password }),
+  preferences: () => request<{ preferences: Preferences }>("GET", "/api/me/preferences").then((r) => r.preferences),
+  savePreferences: (p: Preferences) => request<{ preferences: Preferences }>("PUT", "/api/me/preferences", p).then((r) => r.preferences),
 
   listPlaces: () => request<{ places: SavedPlace[] }>("GET", "/api/places").then((r) => r.places),
   createPlace: (input: PlaceInput) => request<{ place: SavedPlace }>("POST", "/api/places", input).then((r) => r.place),
@@ -151,7 +159,7 @@ export type BookingInput = {
   vehicle: string;
   pickup: GeoPoint;
   destination: GeoPoint;
-  stops: string[];
+  stops: GeoPoint[];
   paymentMethod: string;
   instructions?: string;
   routeDistanceKm?: number;
@@ -185,13 +193,21 @@ export const notificationsApi = {
 export type PricingRule = { key: string; label: string; description: string; capacity: number; baseFare: number; perKm: number; perMin: number; minFare: number; waitingPerMin: number; freeWaitingMin: number; cancelFee: number; surgeMultiplier: number };
 export type Quote = {
   vehicle: string; distanceKm: number; durationMin: number; serviceArea: string | null;
-  fare: FareBreakdownView & { waitingCharge?: number; surcharge?: number; multiplier?: number; minFareAdjustment?: number };
+  /** "route": the Google Maps route you saw; "estimate": straight-line based, because no usable route was available. */
+  distanceSource: "route" | "estimate";
+  serviceable: boolean; coverageMessage: string | null;
+  fare: FareBreakdownView & { waitingCharge?: number; surcharge?: number; multiplier?: number; minFareAdjustment?: number; surcharges?: { label: string; multiplier: number }[]; stopFeeEach?: number };
   promoCode: string | null; discount: number; payable: number; promoError: string | null;
 };
 export type LivePromotion = { code: string; description: string; discountType: "PERCENT" | "FLAT"; value: number; minFare: number; maxDiscount: number | null; endsAt: number | null; vehicles: string[]; eligibility: string };
 export type SupportCase = { id: number; code: string; category: string; subject: string; message: string; status: string; bookingId: string | null; resolution: string | null; createdAt: number; updatedAt: number; updates: { kind: string; body: string | null; at: number }[] };
 
+export type WalletTransaction = { id: number; bookingId: string | null; type: "TOPUP" | "RIDE_PAYMENT" | "REFUND" | "ADJUSTMENT"; amount: number; description: string; reference: string | null; createdAt: number };
+export type WalletState = { balance: number; topUpAvailable: boolean; topUpNote: string; transactions: WalletTransaction[] };
+
 export const platformApi = {
+  wallet: () => request<{ wallet: WalletState }>("GET", "/api/wallet").then((r) => r.wallet),
+  pickupEtas: (lat: number, lng: number) => request<{ etas: Record<string, number | null> }>("GET", `/api/captains/eta?lat=${lat}&lng=${lng}`).then((r) => r.etas),
   pricing: () => request<{ categories: PricingRule[]; platformFee: number; stopFee: number }>("GET", "/api/pricing"),
   quote: (body: Omit<BookingInput, "requestKey" | "paymentMethod"> & { promoCode?: string }) => request<{ quote: Quote }>("POST", "/api/bookings/quote", body).then((r) => r.quote),
   promotions: () => request<{ promotions: LivePromotion[] }>("GET", "/api/promotions/active").then((r) => r.promotions),

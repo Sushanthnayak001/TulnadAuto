@@ -828,3 +828,39 @@ a { color: inherit; text-decoration: none; }
 .support-reply { padding: 8px 10px; border-radius: 8px; background: #E5F3ED; }
 .fare-lines .fare-discount span, .fare-lines .fare-discount b { color: var(--green-dark); }
 @media (max-width: 760px) { .support-layout { grid-template-columns: 1fr; } }
+
+/* Booking: map tap-to-set, route status, pinned points, server-quoted fares */
+.map-pick-bar { position: absolute; top: 12px; left: 12px; right: 12px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; border-radius: 12px; background: rgba(255, 253, 247, .95); color: var(--teal); font-size: 11.5px; font-weight: 700; box-shadow: 0 4px 14px rgba(7, 59, 58, .14); }
+.map-pick-bar svg { color: var(--green); flex: none; }
+.map-pick-bar span { margin-right: 2px; }
+.map-pick-bar button { border: 1px solid #d5e3dd; border-radius: 999px; padding: 4px 10px; background: #fff; color: var(--teal); font-size: 11px; font-weight: 700; cursor: pointer; }
+.map-pick-bar button.active { background: var(--green); border-color: var(--green); color: #fff; }
+.real-gmap-wrap .map-route-pill { top: 62px; }
+.map-routing-error { position: absolute; left: 14px; right: 64px; bottom: 58px; z-index: 5; padding: 9px 12px; border-radius: 10px; background: #FFF4E5; border: 1px solid #F4C27A; color: #7A4A00; font-size: 12px; font-weight: 600; line-height: 1.4; box-shadow: 0 4px 14px rgba(7, 59, 58, .12); }
+.map-controls button:disabled { opacity: .6; cursor: progress; }
+.pinned-tag { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--mint); color: var(--green-dark); font-style: normal; font-size: 9px; letter-spacing: .04em; text-transform: uppercase; }
+.location-suggestions button span { display: grid; min-width: 0; }
+.location-suggestions button small { font-size: 11px; font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-status-note { display: flex; gap: 7px; align-items: flex-start; margin: 10px 0 0; padding: 9px 11px; border-radius: 10px; background: #FFF8EA; border: 1px solid #F1D9A6; color: #7A5300; font-size: 12px; line-height: 1.45; }
+.route-status-note svg { flex: none; margin-top: 1px; }
+.fare-info-box { margin: 0 0 10px; padding: 10px 12px; border-radius: 10px; background: var(--sand); color: #4d625d; font-size: 12px; line-height: 1.5; }
+.fare-info-box p { margin: 0 0 6px; }
+.fare-info-box p:last-child { margin: 0; }
+.continue-btn[aria-disabled="true"] { opacity: .6; }
+.secure-note.muted { color: var(--muted); justify-content: center; text-align: center; }
+.add-stop:disabled { opacity: .55; cursor: not-allowed; }
+.swap-button:disabled { opacity: .5; cursor: not-allowed; }
+.distance-source { margin: 0 0 10px; padding: 7px 10px; border-radius: 9px; font-size: 11.5px; line-height: 1.4; background: var(--mint); color: var(--green-dark); }
+.distance-source.estimate { background: #FFF8EA; color: #7A5300; }
+.fare-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 80px; color: var(--muted); font-size: 13px; }
+.fare-pending span { display: inline-flex; align-items: center; gap: 8px; }
+.confirm-btn:disabled { opacity: .6; cursor: not-allowed; }
+@media (max-width: 560px) { .map-pick-bar span { flex-basis: 100%; } .real-gmap-wrap .map-route-pill { top: 86px; } }
+.setting-state { font-style: normal; font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+.setting-state.on { color: var(--green-dark); }
+.small-btn { padding: 6px 12px; font-size: 12px; }
+.contact-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 8px; }
+.contact-row input { min-width: 0; border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; font: inherit; font-size: 13px; background: #fff; }
+.contact-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 10px; }
+.change-password-form { display: grid; gap: 10px; margin-top: 12px; }
+@media (max-width: 480px) { .contact-row { grid-template-columns: 1fr auto; } .contact-row input:nth-child(2) { grid-column: 1; } }

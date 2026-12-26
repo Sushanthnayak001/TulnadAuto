@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Crosshair, Loader2, Maximize2, Navigation } from "lucide-react";
 import { DEFAULT_CENTER, loadGoogleMaps, markerIcon, TULNAD_MAP_STYLES } from "../services/maps";
-import type { GeoPoint, LatLng } from "../types";
+import type { GeoPoint, LatLng, StopPoint } from "../types";
 import { haversineKm, estimateRoad } from "../../../shared/fare.js";
 
 export type MapPhase = "idle" | "offer" | "to-pickup" | "at-pickup" | "to-destination";
@@ -15,7 +15,7 @@ type Props = {
   accuracy?: number | null;
   pickup?: GeoPoint;
   destination?: GeoPoint;
-  stops?: string[];
+  stops?: StopPoint[];
   phase: MapPhase;
   onRouteInfo?: (info: RouteInfo) => void;
 };
@@ -73,21 +73,21 @@ export function CaptainMap({ captain, accuracy, pickup, destination, stops = [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Geocode stop addresses (stops are free text on the booking) so they can be shown as gold markers.
+  // Stops carry the exact coordinates the customer chose; only old text-only stops are geocoded.
   useEffect(() => {
     const google = window.google;
     if (status !== "ready" || !google || !stops.length) { setStopPoints([]); return; }
     const geocoder = new google.maps.Geocoder();
-    Promise.all(stops.map((s) => stopCache.current[s] ? Promise.resolve(stopCache.current[s]) : new Promise<LatLng | null>((resolve) => {
-      geocoder.geocode({ address: s, region: "IN" }, (res: any[], st: string) => {
+    Promise.all(stops.map((s) => s.lat != null && s.lng != null ? Promise.resolve({ lat: s.lat, lng: s.lng }) : stopCache.current[s.address] ? Promise.resolve(stopCache.current[s.address]) : new Promise<LatLng | null>((resolve) => {
+      geocoder.geocode({ address: s.address, region: "IN" }, (res: any[], st: string) => {
         if (st === "OK" && res[0]) {
           const p = { lat: res[0].geometry.location.lat(), lng: res[0].geometry.location.lng() };
-          stopCache.current[s] = p;
+          stopCache.current[s.address] = p;
           resolve(p);
         } else resolve(null);
       });
     }))).then((pts) => setStopPoints(pts.filter(Boolean) as LatLng[]));
-  }, [status, stops.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [status, stops.map((s) => `${s.address}@${s.lat},${s.lng}`).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Markers.
   useEffect(() => {

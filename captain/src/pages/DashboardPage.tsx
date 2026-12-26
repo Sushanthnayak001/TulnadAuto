@@ -5,7 +5,7 @@ import { CaptainMap, type MapPhase, type RouteInfo } from "../components/Captain
 import { ActiveRidePanel, CompletedPanel, OpenRequestsList, RequestPreviewPanel, RideRequestPanel, fmtMin } from "../components/RidePanels";
 import { OnlineToggle } from "../layouts/AppLayout";
 import { api } from "../services/api";
-import type { Dashboard, OpenRequest } from "../types";
+import type { Dashboard, OpenRequest, StopPoint } from "../types";
 
 export function DashboardPage() {
   const { captain, presence, gps, offers, activeRide, completedRide, dismissCompleted, statsVersion, openRequests, radiusKm } = useCaptain();
@@ -27,18 +27,18 @@ export function DashboardPage() {
   let phase: MapPhase = "idle";
   let pickup = undefined;
   let destination = undefined;
-  let stops: string[] = [];
+  let stops: StopPoint[] = [];
   if (activeRide) {
     phase = activeRide.status === "RIDE_STARTED" ? "to-destination" : activeRide.status === "ARRIVED_AT_PICKUP" || activeRide.status === "CUSTOMER_VERIFIED" ? "at-pickup" : "to-pickup";
     pickup = activeRide.pickup;
     destination = activeRide.destination;
-    stops = activeRide.stops || [];
+    stops = activeRide.stopPoints || (activeRide.stops || []).map((address) => ({ address, lat: null, lng: null }));
   } else if (offer || selected) {
     const preview = (offer || selected)!;
     phase = "offer";
     pickup = preview.pickup;
     destination = preview.destination;
-    stops = preview.stops;
+    stops = preview.stopPoints || preview.stops.map((address) => ({ address, lat: null, lng: null }));
   }
 
   return (

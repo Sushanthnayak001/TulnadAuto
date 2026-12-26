@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ArrowDownUp, ArrowRight, Bike, Check, CheckCircle2,
+  AlertTriangle, ArrowDownUp, ArrowRight, Bike, Check, CheckCircle2,
   ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, CreditCard, Eye, EyeOff,
-  Headphones, Heart, Home, KeyRound, LocateFixed, LockKeyhole, LogOut,
+  Headphones, Heart, Home, KeyRound, Loader2, LocateFixed, LockKeyhole, LogOut,
   MapPin, Menu, Minus, Navigation, Plus, Search, Settings,
   Shield, ShieldCheck, Siren, Smartphone, Wallet as WalletIcon, X,
   Bell, CarFront, CalendarDays, Gift, Mail, Phone, UserRound,
@@ -11,13 +11,14 @@ import { cultureAssets } from "./cultureAssets";
 import tulnadBikePhoto from "./assets/vehicles/tulnad-bike.jpg";
 import tulnadAutoPhoto from "./assets/vehicles/tulnad-auto.jpg";
 import tulnadCarPhoto from "./assets/vehicles/tulnad-car.jpg";
-import { GoogleBookingMap } from "./GoogleBookingMap";
+import { GoogleBookingMap, reverseGeocode, type PickTarget, type RouteStatus } from "./GoogleBookingMap";
+import { LocationInput } from "./LocationInput";
 import { Landing } from "./Landing";
 import { SavedPlacesPage } from "./SavedPlaces";
-import { api, bookingsApi, notificationsApi, platformApi, type AppNotification, type Booking, type LivePromotion, type Quote, type SavedPlace, type SupportCase, type User } from "./api";
+import { api, bookingsApi, notificationsApi, platformApi, type AppNotification, type Booking, type LivePromotion, type BookingInput, type EmergencyContact, type Quote, type SavedPlace, type SupportCase, type User, type WalletState } from "./api";
 import { RideTracking } from "./RideTracking";
 import { realtime, useRealtimeEvent } from "./realtime";
-import { calculateDynamicFare, getGoogleMapsApiKey, LatLngLiteral, loadGoogleMaps, pricingRules, RouteInfo, setPricingRules } from "./googleMaps";
+import { calculateDynamicFare, getGoogleMapsApiKey, LatLngLiteral, pricingRules, RouteInfo, setPricingRules } from "./googleMaps";
 
 type Ride = {
   id: string;
@@ -28,13 +29,11 @@ type Ride = {
   destination: string;
   vehicle: string;
   fare: number;
+  payment?: string;
   date: string;
   status: "Confirmed" | "Completed" | "Cancelled";
 };
 type UserProfile = { name: string; mobile: string; email: string };
-// Rides and wallet are still demo data kept on this device, but keyed per customer so accounts never share them.
-const STORE = "tulnad-demo-v1";
-const storeKey = (userId: string) => `${STORE}:${userId}`;
 const AFTER_LOGIN = "tulnad-after-login";
 const PUBLIC_ROUTES = ["/", "/login", "/register"];
 const navItems = [
@@ -47,10 +46,13 @@ const navItems = [
   { label: "Help & Support", path: "/support", icon: Headphones },
   { label: "Settings", path: "/settings", icon: Settings },
 ];
-const vehicles = [
-  { name: "Tulnad Bike", icon: Bike, photo: tulnadBikePhoto, capacity: 1, fare: 76, eta: "3 min", detail: "Quick & affordable" },
-  { name: "Tulnad Auto", icon: AutoRickshawIcon, photo: tulnadAutoPhoto, capacity: 3, fare: 142, eta: "5 min", detail: "Local & convenient" },
-  { name: "Tulnad Car", icon: CarFront, photo: tulnadCarPhoto, capacity: 4, fare: 186, eta: "6 min", detail: "Comfort & spacious" },
+export type TripStop = { address: string; coords: LatLngLiteral | null };
+type TripBodyFn = () => Omit<BookingInput, "requestKey" | "paymentMethod">;
+// Display details only: prices come from the server (Management pricing), never from this list.
+const vehicles: { name: string; icon: typeof Bike | typeof AutoRickshawIcon; photo: string; capacity: number; fare: number | null; detail: string }[] = [
+  { name: "Tulnad Bike", icon: Bike, photo: tulnadBikePhoto, capacity: 1, fare: null, detail: "Quick & affordable" },
+  { name: "Tulnad Auto", icon: AutoRickshawIcon, photo: tulnadAutoPhoto, capacity: 3, fare: null, detail: "Local & convenient" },
+  { name: "Tulnad Car", icon: CarFront, photo: tulnadCarPhoto, capacity: 4, fare: null, detail: "Comfort & spacious" },
 ];
 
 /** Vehicle categories enabled by Management (falls back to the built-in three until /api/pricing loads). */
@@ -61,7 +63,7 @@ function availableVehicles() {
     const known = vehicles.find((v) => v.name === r.key);
     const fromFare = calculateDynamicFare(r.key, 2, 6, 0).estimatedTotal;
     if (known) return { ...known, capacity: r.capacity, fare: fromFare, detail: r.description || known.detail };
-    return { name: r.key, icon: getVehicleIcon(r.key), photo: r.key.includes("Bike") ? tulnadBikePhoto : r.key.includes("Auto") ? tulnadAutoPhoto : tulnadCarPhoto, capacity: r.capacity, fare: fromFare, eta: "—", detail: r.description || r.label };
+    return { name: r.key, icon: getVehicleIcon(r.key), photo: r.key.includes("Bike") ? tulnadBikePhoto : r.key.includes("Auto") ? tulnadAutoPhoto : tulnadCarPhoto, capacity: r.capacity, fare: fromFare, detail: r.description || r.label };
   });
 }
 
@@ -93,19 +95,11 @@ function toRide(b: Booking): Ride {
     pickupPoint: { lat: b.pickup.lat, lng: b.pickup.lng },
     destinationPoint: { lat: b.destination.lat, lng: b.destination.lng },
     vehicle: b.vehicle,
-    fare: b.final?.fare ?? b.estimate.fare,
+    fare: b.finalPayable ?? b.final?.fare ?? b.estimate.fare,
+    payment: b.paymentMethod,
     date: new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(b.createdAt)),
     status: b.status === "RIDE_COMPLETED" ? "Completed" : b.status === "CANCELLED" ? "Cancelled" : "Confirmed",
   };
-}
-function readStored(userId: string) {
-  try {
-    const raw = localStorage.getItem(storeKey(userId));
-    if (raw) return JSON.parse(raw) as { rides?: Ride[]; wallet?: number };
-  } catch {
-    return {};
-  }
-  return {};
 }
 
 function Brand({ inverse = false, withTagline = false }: { inverse?: boolean; withTagline?: boolean }) {
@@ -152,13 +146,16 @@ function App() {
   const rides = bookings.map(toRide);
   const [trackedId, setTrackedId] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [wallet, setWallet] = useState(350);
-  const [storeOwner, setStoreOwner] = useState<string | null>(null);
-  const [pickup, setPickupText] = useState("Kotekar, Mangaluru");
-  const [destination, setDestinationText] = useState("Mangaluru Central");
-  const [pickupCoords, setPickupCoords] = useState<LatLngLiteral | null>({ lat: 12.7905, lng: 74.8612 });
-  const [destinationCoords, setDestinationCoords] = useState<LatLngLiteral | null>({ lat: 12.864, lng: 74.8433 });
-  const [stops, setStops] = useState<string[]>([]);
+  // Wallet balance and history come from the backend database (no browser-stored balance).
+  const [walletState, setWalletState] = useState<WalletState | null>(null);
+  const wallet = walletState?.balance ?? 0;
+  // Trips start empty: the customer chooses every point (no pre-filled demo route).
+  const [pickup, setPickupText] = useState("");
+  const [destination, setDestinationText] = useState("");
+  const [pickupCoords, setPickupCoords] = useState<LatLngLiteral | null>(null);
+  const [destinationCoords, setDestinationCoords] = useState<LatLngLiteral | null>(null);
+  const [stops, setStops] = useState<TripStop[]>([]);
+  const [routeStatus, setRouteStatus] = useState<RouteStatus>({ state: "idle", message: "" });
   const [scheduleMode, setScheduleMode] = useState<"now" | "later">("now");
   const [scheduleTime, setScheduleTime] = useState("09:30");
   const [vehicle, setVehicle] = useState("Tulnad Car");
@@ -170,11 +167,24 @@ function App() {
   // Typing a new address invalidates any exact coordinates attached to the old one.
   const setPickup = (value: string) => { setPickupText(value); setPickupCoords(null); };
   const setDestination = (value: string) => { setDestinationText(value); setDestinationCoords(null); };
+  /** Sets a trip point together with its exact coordinates (search, saved place, GPS, map tap or marker drag). */
+  const setPoint = (target: PickTarget, address: string, coords: LatLngLiteral | null) => {
+    if (target === "pickup") { setPickupText(address); setPickupCoords(coords); }
+    else if (target === "destination") { setDestinationText(address); setDestinationCoords(coords); }
+    else {
+      const idx = Number(target.slice(5));
+      setStops((list) => list.map((s, i) => (i === idx ? { address, coords } : s)));
+    }
+  };
+  const swapPoints = () => {
+    setPickupText(destination); setPickupCoords(destinationCoords);
+    setDestinationText(pickup); setDestinationCoords(pickupCoords);
+  };
 
   const [, setPricingTick] = useState(0);
   useEffect(() => {
     platformApi.pricing().then((r) => {
-      setPricingRules(r.categories);
+      setPricingRules(r.categories, r.platformFee);
       setPricingTick((t) => t + 1);
       setVehicle((v) => (r.categories.some((c) => c.key === v) ? v : r.categories[0]?.key ?? v));
     }).catch(() => undefined);
@@ -194,19 +204,13 @@ function App() {
       .catch(() => setUser(null))
       .finally(() => setAuthChecked(true));
   }, []);
-  // Load this customer's device-local demo data whenever the signed-in account changes.
+  const refreshWallet = () => { platformApi.wallet().then(setWalletState).catch(() => undefined); };
   useEffect(() => {
-    if (!user) { setStoreOwner(null); return; }
-    const stored = readStored(user.id);
-    setWallet(stored.wallet ?? 350);
-    setStoreOwner(user.id);
+    if (!user) { setWalletState(null); return; }
+    refreshWallet();
   }, [user?.id]);
-  useEffect(() => {
-    if (!storeOwner) return;
-    try { localStorage.setItem(storeKey(storeOwner), JSON.stringify({ wallet })); } catch { /* storage unavailable */ }
-  }, [storeOwner, wallet]);
   // Real bookings, notifications and the live connection belong to the signed-in customer.
-  const refreshBookings = () => { bookingsApi.list().then(setBookings).catch(() => undefined); };
+  const refreshBookings = () => { bookingsApi.list().then(setBookings).catch(() => undefined); refreshWallet(); };
   useEffect(() => {
     if (!user) { realtime.stop(); setBookings([]); setNotifications([]); return; }
     realtime.start();
@@ -253,28 +257,25 @@ function App() {
     navigate("/");
     setRoute("/");
     setUser(null);
-    setPickupCoords(null);
-    setDestinationCoords(null);
+    setPickupText(""); setPickupCoords(null);
+    setDestinationText(""); setDestinationCoords(null);
+    setStops([]);
   };
   const updateProfile = async (next: UserProfile) => {
-    try {
-      setUser(await api.updateMe(next));
-      setNotice("Profile details saved to your account.");
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : "Couldn't save your profile.");
-    }
+    setUser(await api.updateMe(next)); // errors are shown on the profile form
+    setNotice("Profile details saved to your account.");
   };
   const usePlace = (place: SavedPlace, as: "pickup" | "destination") => {
     const coords = place.lat !== null && place.lng !== null ? { lat: place.lat, lng: place.lng } : null;
-    if (as === "pickup") { setPickupText(place.address); setPickupCoords(coords); }
-    else { setDestinationText(place.address); setDestinationCoords(coords); }
-    setRouteInfo(null);
+    setPoint(as, place.address, coords);
     navigate("/book");
     setNotice(as === "pickup" ? `Pickup set to ${place.name}.` : `Destination set to ${place.name}. Choose your pickup and ride.`);
   };
   const tripBody = () => {
-    if (!pickupCoords) throw new Error("We couldn't place your pickup on the map. Pick a suggestion or saved place, or use your current location.");
-    if (!destinationCoords) throw new Error("We couldn't place your destination on the map. Pick a suggestion or saved place.");
+    if (!pickupCoords) throw new Error("Your pickup isn't pinned yet. Choose a suggestion or saved place, tap the map, or use your current location.");
+    if (!destinationCoords) throw new Error("Your destination isn't pinned yet. Choose a suggestion or saved place, or tap the map.");
+    const chosenStops = stops.filter((x) => x.address.trim());
+    if (chosenStops.some((x) => !x.coords)) throw new Error("Choose each stop from the suggestions or the map, or remove it.");
     let scheduledFor: number | undefined;
     if (scheduleMode === "later") {
       const [h, m] = scheduleTime.split(":").map(Number);
@@ -287,9 +288,10 @@ function App() {
       vehicle,
       pickup: { address: pickup, ...pickupCoords },
       destination: { address: destination, ...destinationCoords },
-      stops: stops.filter((x) => x.trim()),
-      routeDistanceKm: routeInfo?.distanceKm,
-      routeDurationMin: routeInfo?.durationMin,
+      stops: chosenStops.map((x) => ({ address: x.address, ...(x.coords as LatLngLiteral) })),
+      // Only a real Google route is sent; without one the server uses its own labelled estimate.
+      routeDistanceKm: routeStatus.state === "ok" ? routeInfo?.distanceKm : undefined,
+      routeDurationMin: routeStatus.state === "ok" ? routeInfo?.durationMin : undefined,
       scheduledFor,
     };
   };
@@ -304,6 +306,7 @@ function App() {
   const bookAgain = (b: { pickup: string; destination: string; pickupPoint?: LatLngLiteral; destinationPoint?: LatLngLiteral }) => {
     setPickupText(b.pickup); setPickupCoords(b.pickupPoint || null);
     setDestinationText(b.destination); setDestinationCoords(b.destinationPoint || null);
+    setStops([]);
     setRouteInfo(null);
     navigate("/book");
   };
@@ -320,15 +323,15 @@ function App() {
     <main className={`main-content ${route === "/dashboard" ? "is-dashboard" : ""}`}>
       <Topbar profile={profile} notifications={notifications} onReadAll={() => { notificationsApi.markAllRead().catch(() => undefined); setNotifications((l) => l.map((n) => ({ ...n, read: true }))); }} onLogout={logout} city={city} setCity={setCity} navigate={navigate} onMenu={() => setMobileNavOpen(true)} isDashboard={route === "/dashboard"} />
       {route === "/dashboard" && <Dashboard profile={profile} city={city} rides={rides} setVehicle={setVehicle} setScheduleMode={setScheduleMode} navigate={navigate} />}
-      {route === "/book" && <Booking pickup={pickup} setPickup={setPickup} destination={destination} setDestination={setDestination} pickupCoords={pickupCoords} setPickupCoords={setPickupCoords} destinationCoords={destinationCoords} setDestinationCoords={setDestinationCoords} stops={stops} setStops={setStops} scheduleMode={scheduleMode} setScheduleMode={setScheduleMode} scheduleTime={scheduleTime} setScheduleTime={setScheduleTime} vehicle={vehicle} setVehicle={setVehicle} routeInfo={routeInfo} setRouteInfo={setRouteInfo} setNotice={setNotice} navigate={navigate} />}
-      {route === "/fare" && <FarePage hasCoords={Boolean(pickupCoords && destinationCoords)} vehicle={vehicle} pickup={pickup} destination={destination} stops={stops} scheduleMode={scheduleMode} scheduleTime={scheduleTime} routeInfo={routeInfo} wallet={wallet} onQuote={quoteRide} onConfirm={confirmRide} />}
+      {route === "/book" && <Booking pickup={pickup} destination={destination} pickupCoords={pickupCoords} destinationCoords={destinationCoords} stops={stops} setStops={setStops} setPoint={setPoint} setPickupText={setPickup} setDestinationText={setDestination} swapPoints={swapPoints} scheduleMode={scheduleMode} setScheduleMode={setScheduleMode} scheduleTime={scheduleTime} setScheduleTime={setScheduleTime} vehicle={vehicle} setVehicle={setVehicle} routeInfo={routeInfo} setRouteInfo={setRouteInfo} routeStatus={routeStatus} setRouteStatus={setRouteStatus} tripBody={tripBody} setNotice={setNotice} navigate={navigate} />}
+      {route === "/fare" && <FarePage vehicle={vehicle} pickup={pickup} destination={destination} stops={stops} scheduleMode={scheduleMode} scheduleTime={scheduleTime} routeBlocked={!pickupCoords || !destinationCoords ? "Your pickup or destination isn't pinned yet. Go back and choose them." : routeStatus.state === "no-route" ? routeStatus.message : ""} wallet={wallet} onQuote={quoteRide} onConfirm={confirmRide} />}
       {route === "/tracking" && <RideTracking key={trackedId || "active"} bookingId={trackedId} setNotice={setNotice} navigate={navigate} onBookAgain={(b) => bookAgain(toRide(b))} />}
       {route === "/safety" && <Safety setNotice={setNotice} navigate={navigate} />}
       {route === "/rides" && <RidesPage rides={rides} navigate={navigate} onTrack={(id) => { setTrackedId(id); navigate("/tracking"); }} onBookAgain={bookAgain} />}
-      {route === "/wallet" && <WalletPage wallet={wallet} setWallet={setWallet} />}
+      {route === "/wallet" && <WalletPage state={walletState} />}
       {route === "/offers" && <OffersPage navigate={navigate} setNotice={setNotice} />}
       {route === "/saved" && <SavedPlacesPage setNotice={setNotice} onSetPickup={(place) => usePlace(place, "pickup")} onRideHere={(place) => usePlace(place, "destination")} renderBanner={(addButton) => <CulturalBanner theme="landmark-coast" eyebrow="ನಮ್ಮ ಊರು · TULUNAD LANDMARKS" title="Saved Places" subtitle="Your home, office and favourite spots, with your own photos, ready for one-tap rides." image={cultureAssets.guttuMane.src} imageAlt={cultureAssets.guttuMane.title} action={addButton} />} />}
-      {route === "/profile" && <ProfilePage profile={profile} memberSince={user.memberSince} setProfile={updateProfile} wallet={wallet} setNotice={setNotice} />}
+      {route === "/profile" && <ProfilePage profile={profile} memberSince={user.memberSince} setProfile={updateProfile} wallet={wallet} completedRides={bookings.filter((b) => b.status === "RIDE_COMPLETED").length} />}
       {route === "/support" && <SupportPage setNotice={setNotice} />}
       {route === "/settings" && <SettingsPage onLogout={logout} setNotice={setNotice} />}
       {!["/dashboard", "/book", "/fare", "/tracking", "/safety", "/rides", "/wallet", "/offers", "/saved", "/profile", "/support", "/settings"].includes(route) && <Dashboard profile={profile} city={city} rides={rides} setVehicle={setVehicle} setScheduleMode={setScheduleMode} navigate={navigate} />}
@@ -346,6 +349,8 @@ function AuthPage({ type, onAuthed, navigate }: { type: "login" | "register"; on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [form, setForm] = useState({ name: "", mobile: "", email: "", password: "", confirm: "", terms: false });
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [resetDone, setResetDone] = useState("");
   const update = (key: string, value: string | boolean) => { setForm((v) => ({ ...v, [key]: value })); setError(""); };
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -382,7 +387,7 @@ function AuthPage({ type, onAuthed, navigate }: { type: "login" | "register"; on
     </section>
     <section className="auth-form-wrap">
       <div className="auth-form-head"><Brand /><button className="icon-btn" onClick={() => navigate("/")} aria-label="Close"><X size={19} /></button></div>
-      <form className="auth-form" onSubmit={submit}>
+      {forgotOpen ? <ForgotPassword onDone={(msg) => { setForgotOpen(false); setResetDone(msg); setTab("password"); }} onCancel={() => setForgotOpen(false)} /> : <form className="auth-form" onSubmit={submit}>
         <span className="eyebrow">{type === "register" ? "YOUR RIDE STARTS HERE" : "GOOD TO SEE YOU AGAIN"}</span>
         <h2>{type === "register" ? "Create Account" : "Login to Tulnad"}</h2>
         <p className="form-subtitle">{type === "register" ? "Sign up for a smoother ride, every time." : "Your next ride is just a tap away."}</p>
@@ -392,7 +397,7 @@ function AuthPage({ type, onAuthed, navigate }: { type: "login" | "register"; on
           <label className="field"><Mail size={16} /><input required type="email" placeholder="Email Address" value={form.email} onChange={(e) => update("email", e.target.value)} /></label>
           <label className="field"><LockKeyhole size={16} /><input required minLength={8} type={showPassword ? "text" : "password"} placeholder="Password (8+ characters)" value={form.password} onChange={(e) => update("password", e.target.value)} /><button type="button" className="field-action" onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></label>
           <label className="field"><KeyRound size={16} /><input required type={showPassword ? "text" : "password"} placeholder="Confirm Password" value={form.confirm} onChange={(e) => update("confirm", e.target.value)} /></label>
-          <label className="terms"><input type="checkbox" checked={form.terms} onChange={(e) => update("terms", e.target.checked)} /><span>I agree to the <a href="#terms">Terms & Conditions</a> and <a href="#privacy">Privacy Policy</a></span></label>
+          <label className="terms"><input type="checkbox" checked={form.terms} onChange={(e) => update("terms", e.target.checked)} /><span>I agree to TULNAD's Terms & Conditions and Privacy Policy</span></label>
           {error && <p className="auth-error" role="alert">{error}</p>}
           <button className="btn btn-green full" type="submit" disabled={busy}>{busy ? "Creating account…" : "Create Account"} <ArrowRight size={16} /></button>
         </> : <>
@@ -408,16 +413,65 @@ function AuthPage({ type, onAuthed, navigate }: { type: "login" | "register"; on
           </> : <>
             <label className="field"><Mail size={16} /><input required type="email" placeholder="Email Address" value={form.email} onChange={(e) => update("email", e.target.value)} /></label>
             <label className="field"><LockKeyhole size={16} /><input required type={showPassword ? "text" : "password"} placeholder="Password" value={form.password} onChange={(e) => update("password", e.target.value)} /><button type="button" className="field-action" onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button></label>
-            <div className="forgot-row"><a href="#forgot" onClick={(e) => { e.preventDefault(); window.alert("Password reset is not connected in demo mode."); }}>Forgot Password?</a></div>
+            <div className="forgot-row"><button type="button" className="text-button" onClick={() => { setForgotOpen(true); setError(""); setResetDone(""); }}>Forgot Password?</button></div>
+            {resetDone && <p className="demo-hint" role="status">{resetDone}</p>}
             {error && <p className="auth-error" role="alert">{error}</p>}
             <button className="btn btn-green full" type="submit" disabled={busy}>{busy ? "Logging in…" : "Login"} <ArrowRight size={16} /></button>
           </>}
         </>}
         <p className="auth-switch">{type === "register" ? "Already have an account?" : "New to Tulnad?"} <a href={type === "register" ? "#/login" : "#/register"}>{type === "register" ? "Login" : "Register Now"}</a></p>
-      </form>
+      </form>}
       <small className="auth-legal">By continuing, you agree to Tulnad's Terms of Service.</small>
     </section>
   </div>;
+}
+
+/** Password reset with a one-time code sent to the account's mobile number. */
+function ForgotPassword({ onDone, onCancel }: { onDone: (message: string) => void; onCancel: () => void }) {
+  const [step, setStep] = useState<"mobile" | "reset">("mobile");
+  const [mobile, setMobile] = useState("");
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [demoCode, setDemoCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    if (step === "reset" && password !== confirm) { setError("Passwords do not match."); return; }
+    setBusy(true);
+    try {
+      if (step === "mobile") {
+        const r = await api.forgotPassword(mobile);
+        setDemoCode(r.demoCode || "");
+        setStep("reset");
+      } else {
+        await api.resetPassword(mobile, code, password);
+        onDone("Password changed. Log in with your new password (you've been signed out on other devices).");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <form className="auth-form" onSubmit={submit}>
+    <span className="eyebrow">ACCOUNT RECOVERY</span>
+    <h2>Reset your password</h2>
+    <p className="form-subtitle">{step === "mobile" ? "Enter the mobile number on your Tulnad account. We'll send a one-time code." : `Enter the code sent to +91 ${mobile} and choose a new password.`}</p>
+    {step === "mobile" ? <label className="field"><Phone size={16} /><span className="country-code">🇮🇳 +91</span><input required autoFocus inputMode="numeric" minLength={10} maxLength={10} aria-label="Mobile number" placeholder="Mobile number" value={mobile} onChange={(e) => { setMobile(e.target.value.replace(/\D/g, "")); setError(""); }} /></label> : <>
+      <label className="field"><KeyRound size={16} /><input required autoFocus inputMode="numeric" autoComplete="one-time-code" maxLength={6} aria-label="Reset code" placeholder="6-digit code" value={code} onChange={(e) => { setCode(e.target.value.replace(/\D/g, "")); setError(""); }} /></label>
+      <label className="field"><LockKeyhole size={16} /><input required minLength={8} type="password" autoComplete="new-password" aria-label="New password" placeholder="New password (8+ characters)" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} /></label>
+      <label className="field"><LockKeyhole size={16} /><input required minLength={8} type="password" autoComplete="new-password" aria-label="Confirm new password" placeholder="Confirm new password" value={confirm} onChange={(e) => { setConfirm(e.target.value); setError(""); }} /></label>
+      {demoCode && <p className="demo-hint">SMS isn't connected yet. Your reset code is <b>{demoCode}</b>.</p>}
+    </>}
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    <button className="btn btn-green full" type="submit" disabled={busy}>{busy ? "Please wait…" : step === "mobile" ? "Send reset code" : "Change password"} <ArrowRight size={16} /></button>
+    {step === "reset" && <button type="button" className="text-button auth-resend" disabled={busy} onClick={() => { setStep("mobile"); setCode(""); setDemoCode(""); }}>Change number / resend code</button>}
+    <button type="button" className="btn btn-soft full" onClick={onCancel}>Back to login</button>
+  </form>;
 }
 
 function Sidebar({ route, navigate, isOpen, onClose }: { route: string; navigate: (p: string) => void; isOpen: boolean; onClose: () => void }) {
@@ -592,7 +646,7 @@ function Dashboard({ profile, city, rides, setVehicle, setScheduleMode, navigate
                   <small>{detail}</small>
                   <div className="vehicle-card-footer">
                     <span className="cap-badge"><UserRound size={12} /> {capacity}</span>
-                    <span className="price-tag">From <strong>₹{fare}</strong></span>
+                    <span className="price-tag">{fare !== null ? <>From <strong>₹{fare}</strong></> : "Fare on booking"}</span>
                   </div>
                 </div>
               </button>
@@ -695,58 +749,71 @@ function Dashboard({ profile, city, rides, setVehicle, setScheduleMode, navigate
   </div>;
 }
 
-function Booking({ pickup, setPickup, destination, setDestination, pickupCoords, setPickupCoords, destinationCoords, setDestinationCoords, stops, setStops, scheduleMode, setScheduleMode, scheduleTime, setScheduleTime, vehicle, setVehicle, routeInfo, setRouteInfo, setNotice, navigate }: { pickup: string; setPickup: (v: string) => void; destination: string; setDestination: (v: string) => void; pickupCoords: LatLngLiteral | null; setPickupCoords: (c: LatLngLiteral | null) => void; destinationCoords: LatLngLiteral | null; setDestinationCoords: (c: LatLngLiteral | null) => void; stops: string[]; setStops: (s: string[]) => void; scheduleMode: "now" | "later"; setScheduleMode: (m: "now" | "later") => void; scheduleTime: string; setScheduleTime: (t: string) => void; vehicle: string; setVehicle: (v: string) => void; routeInfo: RouteInfo | null; setRouteInfo: (r: RouteInfo | null) => void; setNotice: (s: string) => void; navigate: (p: string) => void }) {
+function Booking({ pickup, destination, pickupCoords, destinationCoords, stops, setStops, setPoint, setPickupText, setDestinationText, swapPoints, scheduleMode, setScheduleMode, scheduleTime, setScheduleTime, vehicle, setVehicle, routeInfo, setRouteInfo, routeStatus, setRouteStatus, tripBody, setNotice, navigate }: { pickup: string; destination: string; pickupCoords: LatLngLiteral | null; destinationCoords: LatLngLiteral | null; stops: TripStop[]; setStops: (s: TripStop[]) => void; setPoint: (target: PickTarget, address: string, coords: LatLngLiteral | null) => void; setPickupText: (v: string) => void; setDestinationText: (v: string) => void; swapPoints: () => void; scheduleMode: "now" | "later"; setScheduleMode: (m: "now" | "later") => void; scheduleTime: string; setScheduleTime: (t: string) => void; vehicle: string; setVehicle: (v: string) => void; routeInfo: RouteInfo | null; setRouteInfo: (r: RouteInfo | null) => void; routeStatus: RouteStatus; setRouteStatus: (s: RouteStatus) => void; tripBody: () => ReturnType<TripBodyFn>; setNotice: (s: string) => void; navigate: (p: string) => void }) {
   const [swapped, setSwapped] = useState(false);
-  const [activeField, setActiveField] = useState<"pickup" | "dropoff" | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationError, setLocationError] = useState("");
-  const pickupInputRef = useRef<HTMLInputElement | null>(null);
-  const dropoffInputRef = useRef<HTMLInputElement | null>(null);
+  const [stopError, setStopError] = useState("");
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([]);
+  const [quotes, setQuotes] = useState<Record<string, Quote>>({});
+  const [quotesState, setQuotesState] = useState<"idle" | "loading" | "ok" | "error">("idle");
+  const [quotesError, setQuotesError] = useState("");
+  const [etas, setEtas] = useState<Record<string, number | null> | null>(null);
+  const [showFareInfo, setShowFareInfo] = useState(false);
+  const [continueError, setContinueError] = useState("");
   const mapsConfigured = Boolean(getGoogleMapsApiKey());
+  const vehiclesList = availableVehicles();
 
+  useEffect(() => { api.listPlaces().then(setSavedPlaces).catch(() => undefined); }, []);
+  // Without a Maps key there is no routing: say so and use the server's labelled straight-line estimate.
   useEffect(() => {
-    if (!mapsConfigured) return;
+    if (!mapsConfigured) setRouteStatus({ state: "unavailable", message: "Google Maps isn't configured, so no road route can be drawn. Fares use an approximate straight-line estimate." });
+  }, [mapsConfigured]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Pickup-time estimates from captains who are online near the pickup (refreshed every 30 s).
+  useEffect(() => {
+    setEtas(null);
+    if (!pickupCoords) return;
     let active = true;
-    loadGoogleMaps()
-      .then((google) => {
-        if (!active || !google?.maps?.places) return;
-        const opts = { componentRestrictions: { country: "in" }, fields: ["formatted_address", "geometry", "name"] };
-        if (pickupInputRef.current) {
-          const acPickup = new google.maps.places.Autocomplete(pickupInputRef.current, opts);
-          acPickup.addListener("place_changed", () => {
-            const place = acPickup.getPlace();
-            const label = place?.formatted_address || place?.name;
-            if (label) setPickup(label);
-            if (place?.geometry?.location) {
-              setPickupCoords({ lat: place.geometry.location.lat(), lng: place.geometry.location.lng() });
-            }
-            setActiveField(null);
-          });
-        }
-        if (dropoffInputRef.current) {
-          const acDrop = new google.maps.places.Autocomplete(dropoffInputRef.current, opts);
-          acDrop.addListener("place_changed", () => {
-            const place = acDrop.getPlace();
-            const label = place?.formatted_address || place?.name;
-            if (label) setDestination(label);
-            if (place?.geometry?.location) {
-              setDestinationCoords({ lat: place.geometry.location.lat(), lng: place.geometry.location.lng() });
-            }
-            setActiveField(null);
-          });
-        }
-      })
-      .catch(() => {
-        // Handled cleanly in GoogleBookingMap
+    const load = () => platformApi.pickupEtas(pickupCoords.lat, pickupCoords.lng).then((e) => active && setEtas(e)).catch(() => active && setEtas(null));
+    load();
+    const t = window.setInterval(load, 30000);
+    return () => { active = false; window.clearInterval(t); };
+  }, [pickupCoords?.lat, pickupCoords?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const stopsReady = stops.every((s) => !s.address.trim() || s.coords);
+  const pointsReady = Boolean(pickupCoords && destinationCoords && stopsReady);
+  const routeSettled = routeStatus.state === "ok" || routeStatus.state === "unavailable";
+  const stopKey = stops.map((s) => (s.coords ? `${s.coords.lat},${s.coords.lng}` : "-")).join("|");
+
+  // Every price on this screen is the server's quote for the route shown (never a browser-side guess).
+  useEffect(() => {
+    setQuotes({});
+    setQuotesError("");
+    if (!pointsReady || !routeSettled) { setQuotesState("idle"); return; }
+    let active = true;
+    setQuotesState("loading");
+    const t = window.setTimeout(async () => {
+      let body: ReturnType<TripBodyFn>;
+      try { body = tripBody(); } catch (e) { if (active) { setQuotesState("error"); setQuotesError(e instanceof Error ? e.message : "Couldn't prepare the trip."); } return; }
+      const results = await Promise.allSettled(vehiclesList.map((v) => platformApi.quote({ ...body, vehicle: v.name })));
+      if (!active) return;
+      const next: Record<string, Quote> = {};
+      let firstError = "";
+      results.forEach((r, i) => {
+        if (r.status === "fulfilled") next[vehiclesList[i].name] = r.value;
+        else if (!firstError) firstError = r.reason instanceof Error ? r.reason.message : "Couldn't get fares.";
       });
-    return () => {
-      active = false;
-    };
-  }, [mapsConfigured]);
+      setQuotes(next);
+      setQuotesState(Object.keys(next).length ? "ok" : "error");
+      setQuotesError(Object.keys(next).length ? "" : firstError);
+    }, 250);
+    return () => { active = false; window.clearTimeout(t); };
+  }, [pointsReady, routeSettled, routeInfo?.distanceKm, routeInfo?.durationMin, pickupCoords?.lat, pickupCoords?.lng, destinationCoords?.lat, destinationCoords?.lng, stopKey, scheduleMode, scheduleTime, vehiclesList.map((v) => v.name).join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const detectCurrentLocation = () => {
     if (!navigator.geolocation) {
-      setLocationError("Geolocation is not supported by your browser. Please enter your pickup manually.");
+      setLocationError("Your browser doesn't support location. Search for your pickup, tap it on the map, or pick a saved place.");
       return;
     }
     setLocating(true);
@@ -754,90 +821,65 @@ function Booking({ pickup, setPickup, destination, setDestination, pickupCoords,
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setPickupCoords(coords);
-        try {
-          const google = await loadGoogleMaps();
-          const geocoder = new google.maps.Geocoder();
-          geocoder.geocode({ location: coords }, (results: any[], geoStatus: string) => {
-            setLocating(false);
-            if (geoStatus === "OK" && results?.[0]?.formatted_address) {
-              setPickup(results[0].formatted_address);
-              setNotice("Current GPS location detected.");
-            } else {
-              setPickup(`${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
-              setNotice("GPS coordinates detected.");
-            }
-          });
-        } catch {
-          setLocating(false);
-          setPickup(`${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
-        }
+        const address = mapsConfigured ? await reverseGeocode(coords) : `Current location (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
+        setLocating(false);
+        setPoint("pickup", address, coords);
+        setNotice(pos.coords.accuracy > 200 ? `Pickup set from GPS (accurate to about ${Math.round(pos.coords.accuracy)} m). Drag the pin if needed.` : "Pickup set to your current location.");
       },
       (err) => {
         setLocating(false);
         setLocationError(
           err.code === 1
-            ? "Location permission denied. Please allow GPS access or enter your pickup address manually."
-            : "Unable to detect your current location. Please enter your pickup manually.",
+            ? "Location permission is blocked. Allow location for this site in your browser, or search for your pickup instead."
+            : err.code === 3 ? "Finding your location took too long. Try again, or search for your pickup." : "Your location isn't available right now. Search for your pickup or tap it on the map.",
         );
       },
-      { enableHighAccuracy: true, timeout: 10000 },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 },
     );
   };
 
-  // Popular places with real coordinates, so booking works even before Google Places is enabled.
-  const tulnadLocations = [
-    { name: "Kotekar, Mangaluru", lat: 12.7905, lng: 74.8612 },
-    { name: "Mangaluru Central", lat: 12.864, lng: 74.8433 },
-    { name: "Panambur Beach", lat: 12.9386, lng: 74.7997 },
-    { name: "Mangaluru Lighthouse", lat: 12.8718, lng: 74.8433 },
-    { name: "Hampankatta Circle, Mangaluru", lat: 12.8698, lng: 74.843 },
-    { name: "Udupi Krishna Temple", lat: 13.3409, lng: 74.7421 },
-    { name: "Kadri Hills, Mangaluru", lat: 12.8888, lng: 74.8558 },
-    { name: "Surathkal NITK", lat: 13.0108, lng: 74.7943 },
-    { name: "Deralakatte, Mangaluru", lat: 12.813, lng: 74.884 },
-    { name: "Lalbagh, Mangaluru", lat: 12.881, lng: 74.842 },
-    { name: "Kapu Lighthouse, Udupi", lat: 13.2214, lng: 74.74 },
-  ];
-  const swap = () => {
-    const current = pickup;
-    const currentCoords = pickupCoords;
-    setPickup(destination);
-    setDestination(current);
-    setPickupCoords(destinationCoords);
-    setDestinationCoords(currentCoords);
-    setSwapped((prev) => !prev);
-  };
+  const swap = () => { swapPoints(); setSwapped((prev) => !prev); };
   const addStop = () => {
-    if (stops.length >= 2) return window.alert("You can add up to 2 intermediate stops.");
-    setStops([...stops, ""]);
+    if (stops.length >= 2) { setStopError("You can add up to 2 stops."); return; }
+    setStopError("");
+    setStops([...stops, { address: "", coords: null }]);
   };
-  const updateStop = (index: number, value: string) => {
-    setStops(stops.map((s, i) => (i === index ? value : s)));
-  };
-  const removeStop = (index: number) => {
-    setStops(stops.filter((_, i) => i !== index));
-  };
-  const activeStops = stops.filter((s) => s.trim()).length;
-  const effectiveKm = routeInfo ? routeInfo.distanceKm : 6.8 + activeStops * 1.4;
-  const effectiveMin = routeInfo ? routeInfo.durationMin : 18 + activeStops * 5;
-  const filterSuggestions = (query: string) => {
-    if (mapsConfigured) return [];
-    const q = query.trim().toLowerCase();
-    return tulnadLocations.filter((loc) => !q || loc.name.toLowerCase().includes(q)).slice(0, 4);
-  };
+  const removeStop = (index: number) => { setStopError(""); setStops(stops.filter((_, i) => i !== index)); };
+  const activeStops = stops.filter((s) => s.address.trim()).length;
+
   const coastalLandmarks = [
     { name: "Panambur Beach, Mangaluru", img: cultureAssets.panamburBeach.src, lat: 12.9386, lng: 74.7997 },
     { name: "Mangaluru Lighthouse", img: cultureAssets.mangaluruLighthouse.src, lat: 12.8718, lng: 74.8433 },
     { name: "Sri Krishna Matha, Udupi", img: cultureAssets.udupiKrishnaTemple.src, lat: 13.3409, lng: 74.7421 },
     { name: "Kotekar, Mangaluru", img: cultureAssets.guttuMane.src, lat: 12.7905, lng: 74.8612 },
   ];
+
+  const selectedQuote = quotes[vehicle];
+  const blockReason = !pickupCoords ? (pickup.trim() ? "Choose your pickup from the suggestions, tap it on the map, or press Enter to look it up." : "Set your pickup location.")
+    : !destinationCoords ? (destination.trim() ? "Choose your destination from the suggestions, tap it on the map, or press Enter to look it up." : "Set your destination.")
+    : !stopsReady ? "Choose each stop from the suggestions or the map, or remove it."
+    : routeStatus.state === "loading" ? "Calculating the route…"
+    : routeStatus.state === "no-route" ? routeStatus.message
+    : quotesState === "loading" ? "Getting fares…"
+    : selectedQuote && !selectedQuote.serviceable ? selectedQuote.coverageMessage || "This trip is outside the TULNAD service area."
+    : quotesState === "error" ? quotesError || "Couldn't get fares. Check your connection and try again."
+    : !selectedQuote ? `${vehicle} isn't available for this trip right now. Choose another ride.`
+    : "";
+  const goToFare = () => {
+    if (blockReason) { setContinueError(blockReason); return; }
+    setContinueError("");
+    navigate("/fare");
+  };
+  useEffect(() => { setContinueError(""); }, [blockReason]);
+  const coverageQuote = Object.values(quotes).find((q) => !q.serviceable);
+  const anyQuote = Object.values(quotes)[0];
+
   return <div className="page booking-page">
     <CulturalBanner theme="coastal-road" eyebrow="ಕರಾವಳಿ ದಾರಿ · COASTAL ROADS & LANDMARKS" title="Book a Ride" subtitle="From Panambur Beach to Udupi Matha, travel Tulunad with ease." image={cultureAssets.mangaluruLighthouse.src} imageAlt={cultureAssets.mangaluruLighthouse.title} />
     <div className="landmark-chips-bar">
       <span>Popular destinations:</span>
       {coastalLandmarks.map((place) => (
-        <button key={place.name} type="button" className={`landmark-chip has-thumb ${destination === place.name ? "active" : ""}`} onClick={() => { setDestination(place.name); setDestinationCoords({ lat: place.lat, lng: place.lng }); }}>
+        <button key={place.name} type="button" className={`landmark-chip has-thumb ${destination === place.name ? "active" : ""}`} onClick={() => setPoint("destination", place.name, { lat: place.lat, lng: place.lng })}>
           <img src={place.img} alt="" />
           <span>{place.name}</span>
         </button>
@@ -849,7 +891,7 @@ function Booking({ pickup, setPickup, destination, setDestination, pickupCoords,
           <div className="booking-section-head">
             <div>
               <h3>Where are you headed?</h3>
-              <p>Choose your pickup, stops and destination</p>
+              <p>Search, pick a saved place, use GPS or tap the map</p>
             </div>
             <div className="schedule-toggle" role="group" aria-label="Ride timing">
               <button type="button" className={scheduleMode === "now" ? "active" : ""} onClick={() => setScheduleMode("now")}>Now</button>
@@ -860,150 +902,112 @@ function Booking({ pickup, setPickup, destination, setDestination, pickupCoords,
           {scheduleMode === "later" && (
             <div className="schedule-bar">
               <Clock3 size={15} />
-              <span>Pickup time today</span>
+              <span>Pickup time (today, or tomorrow if the time has passed)</span>
               <input type="time" aria-label="Scheduled pickup time" value={scheduleTime} onChange={(e) => setScheduleTime(e.target.value)} />
             </div>
           )}
 
           <div className="location-form">
-            <div className="location-input-wrap">
-              <label className="location-field pickup-card">
-                <span className="location-dot green" />
-                <span className="location-label">PICKUP LOCATION</span>
-                <input
-                  ref={pickupInputRef}
-                  aria-label="Pickup location"
-                  value={pickup}
-                  onFocus={() => setActiveField("pickup")}
-                  onBlur={() => window.setTimeout(() => setActiveField(null), 150)}
-                  onChange={(e) => { setPickup(e.target.value); setPickupCoords(null); }}
-                  placeholder="Enter pickup location"
-                />
-                <button type="button" className="location-right-btn gps-btn" onClick={detectCurrentLocation} disabled={locating} aria-label="Use current location" title="Use current GPS location">
-                  <LocateFixed size={17} />
-                </button>
-              </label>
-              {activeField === "pickup" && filterSuggestions(pickup).length > 0 && (
-                <div className="location-suggestions" role="listbox" aria-label="Pickup suggestions">
-                  {filterSuggestions(pickup).map((loc) => (
-                    <button key={loc.name} type="button" onMouseDown={() => { setPickup(loc.name); setPickupCoords({ lat: loc.lat, lng: loc.lng }); setActiveField(null); }}>
-                      <MapPin size={13} />
-                      <span>{loc.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {locationError && <p className="location-error-msg">{locationError}</p>}
+            <LocationInput
+              value={pickup} coords={pickupCoords} label="PICKUP LOCATION" ariaLabel="Pickup location" placeholder="Search pickup, or tap the map"
+              dotClass="green" className="pickup-card" mapsConfigured={mapsConfigured} savedPlaces={savedPlaces}
+              onText={setPickupText} onSelect={(a, c) => setPoint("pickup", a, c)}
+              right={<button type="button" className="location-right-btn gps-btn" onClick={detectCurrentLocation} disabled={locating} aria-label="Use current location" title="Use current GPS location">{locating ? <Loader2 size={16} className="spin" /> : <LocateFixed size={17} />}</button>}
+            />
+            {locationError && <p className="location-error-msg" role="alert">{locationError}</p>}
 
             <div className="location-swap-row">
               <span className="route-connector-line" aria-hidden="true" />
-              <button
-                type="button"
-                className={`swap-button ${swapped ? "rotated" : ""}`}
-                aria-label="Swap pickup and destination"
-                onClick={swap}
-              >
+              <button type="button" className={`swap-button ${swapped ? "rotated" : ""}`} aria-label="Swap pickup and destination" onClick={swap} disabled={!pickup && !destination}>
                 <ArrowDownUp size={15} />
               </button>
             </div>
 
             {stops.map((stop, idx) => (
-              <div className="location-field stop-field" key={idx}>
-                <span className="location-dot gold" />
-                <span className="location-label">STOP {idx + 1}</span>
-                <input aria-label={`Stop ${idx + 1}`} value={stop} onChange={(e) => updateStop(idx, e.target.value)} placeholder="Enter intermediate stop" />
-                <button type="button" className="location-right-btn" onClick={() => removeStop(idx)} aria-label={`Remove stop ${idx + 1}`}><X size={15} /></button>
-              </div>
+              <LocationInput
+                key={idx}
+                value={stop.address} coords={stop.coords} label={`STOP ${idx + 1}`} ariaLabel={`Stop ${idx + 1}`} placeholder="Search stop, or tap the map"
+                dotClass="gold" className="stop-field" mapsConfigured={mapsConfigured} savedPlaces={savedPlaces}
+                onText={(t) => setStops(stops.map((s, i) => (i === idx ? { address: t, coords: null } : s)))}
+                onSelect={(a, c) => setPoint(`stop-${idx}`, a, c)}
+                right={<button type="button" className="location-right-btn" onClick={() => removeStop(idx)} aria-label={`Remove stop ${idx + 1}`}><X size={15} /></button>}
+              />
             ))}
 
-            <div className="location-input-wrap">
-              <label className="location-field dropoff-card">
-                <span className="location-dot red" />
-                <span className="location-label">DROP-OFF LOCATION</span>
-                <input
-                  ref={dropoffInputRef}
-                  aria-label="Destination"
-                  value={destination}
-                  onFocus={() => setActiveField("dropoff")}
-                  onBlur={() => window.setTimeout(() => setActiveField(null), 150)}
-                  onChange={(e) => { setDestination(e.target.value); setDestinationCoords(null); }}
-                  placeholder="Search destination in Tulunad..."
-                />
-                <span className="location-right-btn search-icon" aria-hidden="true"><Search size={16} /></span>
-              </label>
-              {activeField === "dropoff" && filterSuggestions(destination).length > 0 && (
-                <div className="location-suggestions" role="listbox" aria-label="Destination suggestions">
-                  {filterSuggestions(destination).map((loc) => (
-                    <button key={loc.name} type="button" onMouseDown={() => { setDestination(loc.name); setDestinationCoords({ lat: loc.lat, lng: loc.lng }); setActiveField(null); }}>
-                      <MapPin size={13} />
-                      <span>{loc.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <LocationInput
+              value={destination} coords={destinationCoords} label="DROP-OFF LOCATION" ariaLabel="Destination" placeholder="Search destination, or tap the map"
+              dotClass="red" className="dropoff-card" mapsConfigured={mapsConfigured} savedPlaces={savedPlaces}
+              onText={setDestinationText} onSelect={(a, c) => setPoint("destination", a, c)}
+              right={<span className="location-right-btn search-icon" aria-hidden="true"><Search size={16} /></span>}
+            />
 
-            <button type="button" className="add-stop" onClick={addStop}><Plus size={14} /> Add a stop</button>
+            <button type="button" className="add-stop" onClick={addStop} disabled={stops.length >= 2}><Plus size={14} /> {stops.length >= 2 ? "Maximum 2 stops" : "Add a stop"}</button>
+            {stopError && <p className="location-error-msg" role="alert">{stopError}</p>}
           </div>
+
+          {routeStatus.state === "unavailable" && pointsReady && <p className="route-status-note" role="status"><AlertTriangle size={14} /> {routeStatus.message}</p>}
+          {coverageQuote && <p className="auth-error" role="alert">{coverageQuote.coverageMessage}</p>}
+
           <div className="vehicle-heading">
             <div>
               <h3>Choose Your Ride</h3>
-              <p>{routeInfo ? `Estimated for ${routeInfo.distanceText} · ${routeInfo.durationText}` : "Estimated fares & arrival times"}</p>
+              <p>{anyQuote ? `${anyQuote.distanceKm.toFixed(1)} km · ${anyQuote.durationMin} min · ${anyQuote.distanceSource === "route" ? "road route" : "approximate distance"}` : quotesState === "loading" ? "Getting fares…" : "Fares appear once pickup and destination are set"}</p>
             </div>
-            <button type="button" className="link-button" onClick={() => window.alert("Estimated fares are calculated from route distance & duration. Final fare may vary with traffic.")}>Fare info</button>
+            <button type="button" className="link-button" aria-expanded={showFareInfo} onClick={() => setShowFareInfo((v) => !v)}>{showFareInfo ? "Hide fare info" : "Fare info"}</button>
           </div>
+          {showFareInfo && <div className="fare-info-box"><p>Fares are estimates calculated by TULNAD from the route distance and time: base fare + per-km + per-minute + stops, with any night, peak or area charge, a minimum fare and the platform fee. The final fare is calculated after the ride from the actual trip.</p><p>Pickup times are approximate, from captains online near your pickup.</p></div>}
           <div className="vehicle-grid">
-            {availableVehicles().map(({ name, photo, eta, detail }) => {
-              const dynamicFare = calculateDynamicFare(name, effectiveKm, effectiveMin, activeStops).estimatedTotal;
+            {vehiclesList.map(({ name, photo, detail }) => {
+              const q = quotes[name];
+              const eta = etas ? etas[name] : undefined;
               return (
-                <button type="button" key={name} onClick={() => setVehicle(name)} className={`vehicle-card ${vehicle === name ? "selected" : ""}`}>
+                <button type="button" key={name} onClick={() => setVehicle(name)} className={`vehicle-card ${vehicle === name ? "selected" : ""}`} aria-pressed={vehicle === name}>
                   {vehicle === name && <span className="vehicle-check" aria-label="Selected"><Check size={11} /></span>}
                   <span className="vehicle-photo-wrap"><img className="booking-vehicle-photo" src={photo} alt={name} /></span>
                   <b className="vehicle-name">{name}</b>
                   <small className="vehicle-desc">{detail}</small>
                   <div className="vehicle-meta-row">
-                    <b className="vehicle-fare">₹{dynamicFare}</b>
-                    <small className="vehicle-eta"><Clock3 size={11} /> {eta}</small>
+                    <b className="vehicle-fare">{q ? `₹${q.payable}` : quotesState === "loading" ? "…" : "—"}</b>
+                    <small className="vehicle-eta"><Clock3 size={11} /> {eta === undefined ? "—" : eta === null ? "No captain nearby" : `~${eta} min`}</small>
                   </div>
                 </button>
               );
             })}
           </div>
-          <button type="button" className="btn btn-green full continue-btn" onClick={() => { if (!pickup.trim() || !destination.trim()) { window.alert("Enter both pickup and destination."); return; } navigate("/fare"); }}>
+          {quotesState === "error" && <p className="auth-error" role="alert">{quotesError}</p>}
+          {continueError && <p className="auth-error" role="alert">{continueError}</p>}
+          <button type="button" className="btn btn-green full continue-btn" onClick={goToFare} aria-disabled={Boolean(blockReason)} title={blockReason || undefined}>
             {scheduleMode === "later" ? `Schedule for ${scheduleTime}` : "Continue to Fare"} <ArrowRight size={16} />
           </button>
-          <p className="secure-note"><ShieldCheck size={14} /> Safe rides, always.</p>
+          {blockReason && !continueError && <p className="secure-note muted">{blockReason}</p>}
+          {!blockReason && <p className="secure-note"><ShieldCheck size={14} /> Safe rides, always.</p>}
         </section>
       </div>
       <section className="map-panel">
         <GoogleBookingMap
-          pickup={pickup}
-          destination={destination}
           stops={stops}
           pickupCoords={pickupCoords}
           destinationCoords={destinationCoords}
+          onPick={(target, coords, address) => setPoint(target, address, coords)}
           onLocateCurrent={detectCurrentLocation}
           locating={locating}
           onRouteComputed={setRouteInfo}
+          onRouteStatus={setRouteStatus}
           routeInfo={routeInfo}
         />
         <div className="map-summary">
           <span><i className="legend-dot green" /> Pickup</span>
-          {activeStops > 0 && <span><i className="legend-dot gold" /> {activeStops} Stop</span>}
+          {activeStops > 0 && <span><i className="legend-dot gold" /> {activeStops} {activeStops === 1 ? "Stop" : "Stops"}</span>}
           <span><i className="legend-dot red" /> Destination</span>
-          <b>{routeInfo ? `${routeInfo.distanceText} · ${routeInfo.durationText}` : "Route pending"}</b>
+          <b>{routeInfo ? `${routeInfo.distanceText} · ${routeInfo.durationText}` : routeStatus.state === "loading" ? "Calculating route…" : routeStatus.state === "no-route" ? "No road route" : routeStatus.state === "unavailable" && pointsReady ? "Route unavailable (estimate)" : "Route pending"}</b>
         </div>
       </section>
     </div>
   </div>;
 }
 
-function FarePage({ hasCoords, vehicle, pickup, destination, stops, scheduleMode, scheduleTime, routeInfo, wallet, onQuote, onConfirm }: { hasCoords: boolean; vehicle: string; pickup: string; destination: string; stops: string[]; scheduleMode: "now" | "later"; scheduleTime: string; routeInfo: RouteInfo | null; wallet: number; onQuote: (promoCode?: string) => Promise<Quote>; onConfirm: (paymentMethod: string, instructions: string, requestKey: string, promoCode?: string) => Promise<void> }) {
-  const activeStops = stops.filter((s) => s.trim());
-  const localKm = routeInfo ? routeInfo.distanceKm : 6.8 + activeStops.length * 1.4;
-  const localMin = routeInfo ? routeInfo.durationMin : 18 + activeStops.length * 5;
+function FarePage({ vehicle, pickup, destination, stops, scheduleMode, scheduleTime, routeBlocked, wallet, onQuote, onConfirm }: { vehicle: string; pickup: string; destination: string; stops: TripStop[]; scheduleMode: "now" | "later"; scheduleTime: string; routeBlocked: string; wallet: number; onQuote: (promoCode?: string) => Promise<Quote>; onConfirm: (paymentMethod: string, instructions: string, requestKey: string, promoCode?: string) => Promise<void> }) {
+  const activeStops = stops.filter((s) => s.address.trim());
   const [method, setMethod] = useState("UPI (GPay, PhonePe, Paytm)");
   const [promo, setPromo] = useState(() => { try { return sessionStorage.getItem("tulnad-promo") || ""; } catch { return ""; } });
   const [appliedPromo, setAppliedPromo] = useState("");
@@ -1017,73 +1021,73 @@ function FarePage({ hasCoords, vehicle, pickup, destination, stops, scheduleMode
   const [requestKey] = useState(() => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`));
 
   const runQuote = async (code: string) => {
-    if (!hasCoords) return;
+    if (routeBlocked) return;
     setQuoting(true);
     setQuoteError("");
     try {
       const q = await onQuote(code);
       setQuote(q);
       setAppliedPromo(q.promoCode || "");
-    } catch (e) { setQuoteError(e instanceof Error ? e.message : "Couldn't get a fare quote."); }
+    } catch (e) { setQuote(null); setQuoteError(e instanceof Error ? e.message : "Couldn't get a fare quote."); }
     finally { setQuoting(false); }
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { runQuote(promo.trim()); }, [hasCoords, vehicle]);
+  useEffect(() => { runQuote(promo.trim()); }, [vehicle, routeBlocked]);
 
-  // The server quote is authoritative; the local estimate is shown only until it arrives.
-  const fare = quote ? quote.fare : calculateDynamicFare(vehicle, localKm, localMin, activeStops.length);
-  const effectiveKm = quote ? quote.distanceKm : localKm;
-  const effectiveMin = quote ? quote.durationMin : localMin;
+  // Only the server's quote is shown: no browser-side price is ever presented as the fare.
+  const fare = quote?.fare;
   const discount = quote?.discount || 0;
-  const total = quote ? quote.payable : fare.estimatedTotal;
-  const surcharge = quote?.fare.surcharge || 0;
-  const minAdj = quote?.fare.minFareAdjustment || 0;
+  const total = quote?.payable;
+  const surchargeParts = fare?.surcharges || [];
   const methods = [
     { name: "UPI (GPay, PhonePe, Paytm)", icon: Smartphone, note: "Pay by any UPI app" },
     { name: "Debit / Credit Card", icon: CreditCard, note: "Visa, Mastercard & more" },
     { name: "Tulnad Wallet", icon: WalletIcon, note: `Balance ₹${wallet.toLocaleString("en-IN")}` },
     { name: "Cash to Captain", icon: IndianRupeeIcon, note: "Pay after your ride" },
   ];
+  const confirmBlock = routeBlocked || (quoting ? "Updating the fare…" : !quote ? quoteError || "Waiting for the fare quote." : !quote.serviceable ? quote.coverageMessage || "This trip is outside the TULNAD service area." : "");
   const confirm = async () => {
+    if (busy || confirmBlock) return;
     setBusy(true);
     setError("");
     try {
       await onConfirm(method, instructions, requestKey, appliedPromo || undefined);
       try { sessionStorage.removeItem("tulnad-promo"); } catch { /* ignore */ }
-    } catch (e) { setError(e instanceof Error ? e.message : "Couldn't book your ride."); setBusy(false); }
+    } catch (e) { setError(e instanceof Error ? e.message : "Couldn't book your ride. Check your connection and try again."); setBusy(false); }
   };
   const promoMessage = quote?.promoError ? quote.promoError : appliedPromo && discount > 0 ? `${appliedPromo} applied: you save ₹${discount}.` : "";
-  return <div className="page"><CulturalBanner theme="fare-journey" eyebrow="ನಮ್ಮ ದರ · TRANSPARENT COASTAL FARES" title="Fare Estimation & Payment" subtitle={`${pickup}  →  ${destination}${scheduleMode === "later" ? ` · Scheduled ${scheduleTime}` : ""}`} image={cultureAssets.coconutGroves.src} imageAlt={cultureAssets.coconutGroves.title} />
-    <div className="fare-layout"><section className="panel fare-card"><div className="panel-heading"><div><h3>Fare breakdown</h3><p>{vehicle} · {effectiveKm.toFixed(1)} km · {effectiveMin} min (estimated){quoting ? " · updating…" : ""}</p></div><span className="fare-car"><CarFront size={23} /></span></div>
+  return <div className="page"><CulturalBanner theme="fare-journey" eyebrow="ನಮ್ಮ ದರ · TRANSPARENT COASTAL FARES" title="Fare Estimation & Payment" subtitle={`${pickup || "Pickup"}  →  ${destination || "Destination"}${scheduleMode === "later" ? ` · Scheduled ${scheduleTime}` : ""}`} image={cultureAssets.coconutGroves.src} imageAlt={cultureAssets.coconutGroves.title} />
+    <div className="fare-layout"><section className="panel fare-card"><div className="panel-heading"><div><h3>Fare breakdown</h3><p>{vehicle}{quote ? ` · ${quote.distanceKm.toFixed(1)} km · ${quote.durationMin} min` : ""}{quoting ? " · updating…" : ""}</p></div><span className="fare-car"><CarFront size={23} /></span></div>
+      {quote && <p className={`distance-source ${quote.distanceSource}`}>{quote.distanceSource === "route" ? "Distance and time from the Google Maps road route." : "Approximate distance: no road route was available, so this uses the straight-line distance × 1.35. The final fare uses the actual trip."}</p>}
       <div className="fare-route">
         <span><i className="legend-dot green" />{pickup}</span>
-        {activeStops.map((s, idx) => <span key={idx}><i className="legend-dot gold" />{s}</span>)}
+        {activeStops.map((s, idx) => <span key={idx}><i className="legend-dot gold" />{s.address}</span>)}
         <span className="route-track" />
         <span><i className="legend-dot red" />{destination}</span>
       </div>
-      <div className="fare-lines">
+      {fare ? <div className="fare-lines">
         <div><span>Base fare</span><b>₹{fare.baseFare}</b></div>
-        <div><span>Distance charge <small>({effectiveKm.toFixed(1)} km)</small></span><b>₹{fare.distanceCharge}</b></div>
-        <div><span>Time charge <small>({effectiveMin} min)</small></span><b>₹{fare.timeCharge}</b></div>
-        {fare.stopsFee > 0 && <div><span>Intermediate stops <small>({activeStops.length})</small></span><b>₹{fare.stopsFee}</b></div>}
-        {surcharge > 0 && <div><span>Night / peak / area surcharge <small>(×{quote?.fare.multiplier})</small></span><b>₹{surcharge}</b></div>}
-        {minAdj > 0 && <div><span>Minimum fare adjustment</span><b>₹{minAdj}</b></div>}
+        <div><span>Distance charge <small>({quote!.distanceKm.toFixed(1)} km)</small></span><b>₹{fare.distanceCharge}</b></div>
+        <div><span>Time charge <small>({quote!.durationMin} min)</small></span><b>₹{fare.timeCharge}</b></div>
+        {fare.stopsFee > 0 && <div><span>Stops <small>({activeStops.length} × ₹{fare.stopFeeEach ?? fare.stopsFee / Math.max(1, activeStops.length)})</small></span><b>₹{fare.stopsFee}</b></div>}
+        {(fare.surcharge || 0) > 0 && <div><span>{surchargeParts.length ? surchargeParts.map((p) => `${p.label} ×${p.multiplier}`).join(" · ") : `Surcharge ×${fare.multiplier}`}</span><b>₹{fare.surcharge}</b></div>}
+        {(fare.minFareAdjustment || 0) > 0 && <div><span>Minimum fare adjustment</span><b>₹{fare.minFareAdjustment}</b></div>}
         <div><span>Platform fee</span><b>₹{fare.platformFee}</b></div>
         {discount > 0 && <div className="fare-discount"><span>Promo {appliedPromo}</span><b>− ₹{discount}</b></div>}
-      </div>
-      <div className="fare-total"><div><b>Estimated total</b><small>{quote ? "Quoted by Tulnad · final fare is calculated from your actual trip" : "Local estimate · final fare is calculated from your actual trip"}</small></div><strong>₹{total}</strong></div>
-      <div className="estimate-note"><Shield size={16} /><span>This is an estimate. Your final fare is calculated by Tulnad after the ride from the actual distance travelled (live GPS), trip time and any waiting time beyond the free minutes.</span></div>
-      {quoteError && <p className="auth-error">{quoteError}</p>}
+      </div> : <div className="fare-lines fare-pending" role="status">{quoting ? <span><Loader2 size={15} className="spin" /> Getting your fare from TULNAD…</span> : <span>{routeBlocked || quoteError || "No fare yet."}</span>}{!quoting && quoteError && !routeBlocked && <button type="button" className="link-button" onClick={() => runQuote(promo.trim())}>Try again</button>}</div>}
+      <div className="fare-total"><div><b>Estimated total</b><small>Quoted by TULNAD · final fare is calculated from your actual trip</small></div><strong>{total !== undefined ? `₹${total}` : "—"}</strong></div>
+      <div className="estimate-note"><Shield size={16} /><span>This is an estimate. Your final fare is calculated by TULNAD after the ride from the actual distance travelled (live GPS), trip time and any waiting time beyond the free minutes.</span></div>
+      {quote && !quote.serviceable && <p className="auth-error" role="alert">{quote.coverageMessage}</p>}
       <label className="fare-note"><span>Note for your captain <em>(optional)</em></span><textarea maxLength={200} rows={2} placeholder="e.g. Waiting near the bus stand, blue gate" value={instructions} onChange={(e) => setInstructions(e.target.value)} /></label>
     </section>
     <section className="panel payment-card"><div className="panel-heading"><div><h3>Payment method</h3><p>Choose how you'd like to pay</p></div><LockKeyhole size={18} className="muted-icon" /></div>
-      <div className="payment-methods">{methods.map(({ name, icon: Icon, note }) => <button key={name} className={`payment-method ${method === name ? "chosen" : ""}`} onClick={() => setMethod(name)}><span className="pay-icon"><Icon size={17} /></span><span><b>{name}</b><small>{note}</small></span><i className="radio-dot">{method === name && <i />}</i></button>)}</div>
-      <div className="promo-box"><label><Gift size={16} /><input placeholder="Enter promo code" value={promo} onChange={(e) => setPromo(e.target.value.toUpperCase().replace(/\s/g, ""))} /></label>{appliedPromo ? <button onClick={() => { setPromo(""); runQuote(""); }}>Remove</button> : <button disabled={quoting || !promo.trim() || !hasCoords} onClick={() => runQuote(promo.trim())}>Apply</button>}</div>
+      <div className="payment-methods">{methods.map(({ name, icon: Icon, note }) => <button key={name} type="button" aria-pressed={method === name} className={`payment-method ${method === name ? "chosen" : ""}`} onClick={() => setMethod(name)}><span className="pay-icon"><Icon size={17} /></span><span><b>{name}</b><small>{note}</small></span><i className="radio-dot">{method === name && <i />}</i></button>)}</div>
+      <div className="promo-box"><label><Gift size={16} /><input aria-label="Promo code" placeholder="Enter promo code" value={promo} onChange={(e) => setPromo(e.target.value.toUpperCase().replace(/\s/g, ""))} /></label>{appliedPromo ? <button type="button" disabled={quoting} onClick={() => { setPromo(""); runQuote(""); }}>Remove</button> : <button type="button" disabled={quoting || !promo.trim() || Boolean(routeBlocked)} onClick={() => runQuote(promo.trim())}>{quoting ? "Checking…" : "Apply"}</button>}</div>
       {promoMessage && <p className={quote?.promoError ? "auth-error" : "demo-hint"}>{promoMessage}</p>}
-      {!hasCoords && <p className="auth-error">Your pickup or destination isn't pinned on the map yet. Go back and choose a suggestion, a saved place, or your current location.</p>}
+      {routeBlocked && <p className="auth-error">{routeBlocked} <button type="button" className="link-button" onClick={() => { window.location.hash = "/book"; }}>Back to booking</button></p>}
       {error && <p className="auth-error" role="alert">{error}</p>}
-      <button className="btn btn-green full confirm-btn" disabled={busy} onClick={confirm}>{busy ? "Booking…" : scheduleMode === "later" ? "Schedule Ride" : "Confirm Booking"} <span>₹{total}</span><ArrowRight size={16} /></button>
-      <p className="demo-hint centered">{method.startsWith("Cash") ? "Pay your captain in cash after the ride." : "Online payment is not connected yet: no money is charged online. Settle the fare with your captain."}</p>
+      <button type="button" className="btn btn-green full confirm-btn" disabled={busy || Boolean(confirmBlock)} title={confirmBlock || undefined} onClick={confirm}>{busy ? "Booking…" : scheduleMode === "later" ? "Schedule Ride" : "Confirm Booking"} {total !== undefined && <span>₹{total}</span>}<ArrowRight size={16} /></button>
+      <p className="demo-hint centered">{method.startsWith("Cash") ? "Pay your captain in cash after the ride." : method.includes("Wallet") ? "The fare is debited from your TULNAD wallet when the ride completes." : "Online payment is not connected yet: no money is charged online. Settle the fare with your captain."}</p>
     </section></div>
   </div>;
 }
@@ -1095,7 +1099,29 @@ function Safety({ setNotice, navigate }: { setNotice: (s: string) => void; navig
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState("");
+  const [sosError, setSosError] = useState("");
+  const [sharing, setSharing] = useState(false);
+  const [shareMsg, setShareMsg] = useState("");
+  // Shares a one-time map link to where you are now (not continuous live tracking).
+  const shareLocation = () => {
+    if (sharing) return;
+    if (!navigator.geolocation) { setShareMsg("This browser can't read your location."); return; }
+    setSharing(true);
+    setShareMsg("");
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+      const link = `https://www.google.com/maps?q=${pos.coords.latitude.toFixed(6)},${pos.coords.longitude.toFixed(6)}`;
+      const text = `My current location (shared from Tulnad): ${link}`;
+      try {
+        if (navigator.share) { await navigator.share({ title: "My location", text }); setShareMsg("Location shared."); }
+        else { await navigator.clipboard.writeText(text); setShareMsg("Location link copied. Paste it into a message to someone you trust."); }
+      } catch (e) {
+        if ((e as Error)?.name !== "AbortError") setShareMsg(`Couldn't open sharing. Send this link yourself: ${link}`);
+      } finally { setSharing(false); }
+    }, (err) => { setSharing(false); setShareMsg(err.code === 1 ? "Location permission is blocked for this site." : "Your location isn't available right now."); }, { enableHighAccuracy: true, timeout: 10000 });
+  };
   const sendSos = async () => {
+    if (sending) return;
+    setSosError("");
     setSending(true);
     const position = await new Promise<GeolocationPosition | null>((resolve) => {
       if (!navigator.geolocation) return resolve(null);
@@ -1106,20 +1132,20 @@ function Safety({ setNotice, navigate }: { setNotice: (s: string) => void; navig
       setSent(`${r.message} Reference ${r.caseCode}.`);
       setNotice(`SOS recorded (${r.caseCode}). Tulnad safety team has been alerted.`);
       setConfirm(false);
-    } catch (e) { setNotice(e instanceof Error ? e.message : "Couldn't send SOS. Call 112 directly."); }
+    } catch (e) { setSosError(`${e instanceof Error ? e.message : "Couldn't send SOS."} If you are in danger, call 112 now.`); }
     finally { setSending(false); }
   };
   const safetyActions = [
     { icon: Phone, label: "Call Emergency (112)", sub: "For immediate emergencies", action: () => { window.location.href = "tel:112"; } },
     { icon: Headphones, label: "Contact Tulnad Support", sub: "Open a support case", action: () => navigate("/support") },
-    { icon: Navigation, label: "Share Live Location", sub: "Not available yet", action: () => setNotice("Live location sharing with trusted contacts isn't available yet. SOS sends your location to the Tulnad safety team.") },
+    { icon: Navigation, label: sharing ? "Getting your location…" : "Share My Location", sub: "Send a map link of where you are now", action: shareLocation },
     { icon: Siren, label: "Report a Safety Issue", sub: "Tell us about a concern", action: () => navigate("/support") },
   ];
   return <div className="page safety-page"><CulturalBanner theme="trust-shield" eyebrow="ಸುರಕ್ಷಿತ ಪ್ರಯಾಣ · 24/7 KARAVALI CARE" title="Safety & SOS" subtitle="Your safety comes first, on every coastal road in Tulunad." image={cultureAssets.daivaAradhane.src} imageAlt={cultureAssets.daivaAradhane.title} />
     <div className="safety-layout"><section className="panel sos-panel"><div className="sos-halo"><button className="sos-button" onClick={() => setConfirm(true)}><Phone size={29} /><b>SOS</b><span>Tap for emergency</span></button></div><span className="sos-pulse" /><h3>Emergency SOS</h3><p>Alerts the Tulnad safety team with your location and active ride. In a life-threatening emergency, call 112 first.</p>{sent && <p className="demo-hint">{sent}</p>}</section>
-      <section className="panel safety-actions"><h3>Safety shortcuts</h3><p>Help is always within reach.</p>{safetyActions.map(({ icon: Icon, label, sub, action }) => <button key={label} className="safety-action" onClick={action}><span><Icon size={18} /></span><span><b>{label}</b><small>{sub}</small></span><ChevronRight size={16} /></button>)}</section></div>
+      <section className="panel safety-actions"><h3>Safety shortcuts</h3><p>Help is always within reach.</p>{safetyActions.map(({ icon: Icon, label, sub, action }) => <button type="button" key={sub} className="safety-action" onClick={action}><span><Icon size={18} /></span><span><b>{label}</b><small>{sub}</small></span><ChevronRight size={16} /></button>)}{shareMsg && <p className="demo-hint" role="status">{shareMsg}</p>}</section></div>
     <div className="safety-foot"><ShieldCheck size={19} /><span><b>Your Safety, Our Priority</b><small>SOS creates an urgent case for the Tulnad safety team. Tulnad does not contact police or ambulance for you: call 112 for that.</small></span></div>
-    {confirm && <div className="modal-backdrop"><div className="confirm-modal"><button className="modal-close" onClick={() => setConfirm(false)}><X size={17} /></button><span className="modal-sos"><Siren size={24} /></span><h2>Send SOS to Tulnad?</h2><p>We'll share your current location and active ride with the Tulnad safety team. For police or ambulance, call 112.</p><label className="fare-note"><span>What's happening? <em>(optional)</em></span><textarea rows={2} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} /></label><div><button className="btn btn-soft" onClick={() => setConfirm(false)}>Cancel</button><button className="btn btn-danger" disabled={sending} onClick={sendSos}>{sending ? "Sending…" : "Send SOS"}</button></div></div></div>}
+    {confirm && <div className="modal-backdrop"><div className="confirm-modal"><button className="modal-close" onClick={() => setConfirm(false)}><X size={17} /></button><span className="modal-sos"><Siren size={24} /></span><h2>Send SOS to Tulnad?</h2><p>We'll share your current location and active ride with the Tulnad safety team. For police or ambulance, call 112.</p><label className="fare-note"><span>What's happening? <em>(optional)</em></span><textarea rows={2} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} /></label>{sosError && <p className="auth-error" role="alert">{sosError}</p>}<div><button className="btn btn-soft" onClick={() => setConfirm(false)}>Cancel</button><button className="btn btn-danger" disabled={sending} onClick={sendSos}>{sending ? "Sending…" : "Send SOS"}</button></div></div></div>}
   </div>;
 }
 
@@ -1146,7 +1172,7 @@ function RidesPage({ rides, navigate, onTrack, onBookAgain }: { rides: Ride[]; n
           <div className="ride-detail-grid">
             <div><small>Status</small><span className={`status-pill ${selectedRide.status.toLowerCase()}`}>{selectedRide.status}</span></div>
             <div><small>Total Fare</small><strong>₹{selectedRide.fare}</strong></div>
-            <div><small>Payment</small><b>UPI / Tulnad Demo</b></div>
+            <div><small>Payment</small><b>{selectedRide.payment || "—"}</b></div>
           </div>
           <div className="modal-actions">
             <button className="btn btn-soft" onClick={() => setSelectedRide(null)}>Close</button>
@@ -1203,25 +1229,86 @@ function OffersPage({ navigate, setNotice }: { navigate: (p: string) => void; se
   </div>;
 }
 
-function WalletPage({ wallet, setWallet }: { wallet: number; setWallet: (value: number) => void }) {
+function WalletPage({ state }: { state: WalletState | null }) {
   const [showAdd, setShowAdd] = useState(false);
-  const [amount, setAmount] = useState("500");
-  const [added, setAdded] = useState(false);
+  const balance = state?.balance ?? 0;
+  const fmt = (n: number) => Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const day = (t: number) => new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(t));
+  const label: Record<string, string> = { TOPUP: "Wallet top-up", RIDE_PAYMENT: "Ride payment", REFUND: "Refund", ADJUSTMENT: "Adjustment" };
   return <div className="page"><CulturalBanner theme="craftsmanship-gold" eyebrow="ಸಂಪತ್ತು · COASTAL CRAFTSMANSHIP & PAY" title="My Wallet" subtitle="Emerald & gold coastal wallet for all your Tulnad journeys." image={cultureAssets.udupiKrishnaTemple.src} imageAlt={cultureAssets.udupiKrishnaTemple.title} />
-    <div className="wallet-grid"><section className="wallet-balance"><div className="wallet-balance-top"><span><WalletIcon size={17} /> TULNAD WALLET</span><span className="wallet-brand-mark">T</span></div><small>Available balance</small><h2>₹{wallet.toLocaleString("en-IN")}.00</h2><div className="wallet-card-foot"><span>Ready when you are.</span><button onClick={() => setShowAdd(true)}><Plus size={15} /> Add money</button></div></section><section className="panel wallet-payment"><h3>Payment methods</h3><p>Manage your preferred way to pay</p><div className="saved-payment"><span><Smartphone size={17} /></span><div><b>UPI</b><small>Secure checkout with any UPI app</small></div><span className="default-badge">DEFAULT</span></div><button className="add-method" onClick={() => window.alert("Payment methods are demo-only and cannot be added.")}><Plus size={16} /> Add a payment method</button></section></div>
-    <section className="panel transaction-panel"><div className="panel-heading"><div><h3>Recent transactions</h3><p>Your wallet activity</p></div><button className="link-button" onClick={() => window.alert("Showing the latest demo transactions.")}>View all <ArrowRight size={14} /></button></div>{added && <div className="transaction-row"><span className="transaction-icon add"><Plus size={16} /></span><span><b>Wallet top-up</b><small>Today · Demo transaction</small></span><strong className="positive">+ ₹{amount}</strong><span className="transaction-status">Successful</span></div>}<div className="transaction-row"><span className="transaction-icon"><CarFront size={16} /></span><span><b>Ride to Mangaluru Central</b><small>12 Jan · UPI</small></span><strong>− ₹186</strong><span className="transaction-status">Completed</span></div><div className="transaction-row"><span className="transaction-icon add"><Plus size={16} /></span><span><b>Wallet top-up</b><small>09 Jan · UPI</small></span><strong className="positive">+ ₹500</strong><span className="transaction-status">Successful</span></div></section>
-    {showAdd && <div className="modal-backdrop"><div className="confirm-modal"><button className="modal-close" onClick={() => setShowAdd(false)}><X size={17} /></button><span className="modal-sos wallet-modal-icon"><WalletIcon size={23} /></span><h2>Add money to wallet</h2><p>Demo wallet only. No payment will be collected.</p><label className="field amount-field"><span>₹</span><input type="number" min="100" max="10000" value={amount} onChange={(e) => setAmount(e.target.value)} /></label><div className="modal-actions"><button className="btn btn-soft" onClick={() => setShowAdd(false)}>Cancel</button><button className="btn btn-green" onClick={() => { const value = Number(amount); if (value < 100 || value > 10000) { window.alert("Enter an amount between ₹100 and ₹10,000."); return; } setWallet(wallet + value); setAdded(true); setShowAdd(false); }}>Add ₹{amount}</button></div></div></div>}
+    <div className="wallet-grid"><section className="wallet-balance"><div className="wallet-balance-top"><span><WalletIcon size={17} /> TULNAD WALLET</span><span className="wallet-brand-mark">T</span></div><small>Available balance</small><h2>{balance < 0 ? "− " : ""}₹{fmt(balance)}</h2><div className="wallet-card-foot"><span>{state ? "Kept safely in your Tulnad account." : "Loading…"}</span><button onClick={() => setShowAdd(true)}><Plus size={15} /> Add money</button></div></section><section className="panel wallet-payment"><h3>Payment methods</h3><p>How you can pay for rides today</p><div className="saved-payment"><span><IndianRupeeIcon size={17} /></span><div><b>Cash to Captain</b><small>Pay after your ride</small></div><span className="default-badge">AVAILABLE</span></div><div className="saved-payment"><span><Smartphone size={17} /></span><div><b>UPI / Card</b><small>Online payments aren't connected yet — no money is charged</small></div></div></section></div>
+    <section className="panel transaction-panel"><div className="panel-heading"><div><h3>Recent transactions</h3><p>Your wallet activity</p></div></div>
+      {!state?.transactions.length && <p className="empty-note">No wallet transactions yet.</p>}
+      {state?.transactions.map((t) => <div className="transaction-row" key={t.id}><span className={`transaction-icon ${t.amount > 0 ? "add" : ""}`}>{t.amount > 0 ? <Plus size={16} /> : <CarFront size={16} />}</span><span><b>{label[t.type] || t.type}</b><small>{day(t.createdAt)} · {t.description}{t.reference ? ` · Ref ${t.reference}` : ""}</small></span><strong className={t.amount > 0 ? "positive" : ""}>{t.amount > 0 ? "+" : "−"} ₹{fmt(t.amount)}</strong><span className="transaction-status">Completed</span></div>)}
+    </section>
+    {showAdd && <div className="modal-backdrop"><div className="confirm-modal"><button className="modal-close" onClick={() => setShowAdd(false)}><X size={17} /></button><span className="modal-sos wallet-modal-icon"><WalletIcon size={23} /></span><h2>Add money to wallet</h2><p>{state?.topUpNote || "Adding money needs an online payment provider, which isn't connected yet."} Your balance only changes when a real payment or refund is confirmed.</p><div className="modal-actions"><button className="btn btn-soft" onClick={() => setShowAdd(false)}>Close</button></div></div></div>}
   </div>;
 }
 
-function ProfilePage({ profile, memberSince, setProfile, wallet, setNotice }: { profile: UserProfile; memberSince: number; setProfile: (value: UserProfile) => void; wallet: number; setNotice: (s: string) => void }) {
+function ProfilePage({ profile, memberSince, setProfile, wallet, completedRides }: { profile: UserProfile; memberSince: number; setProfile: (value: UserProfile) => Promise<void>; wallet: number; completedRides: number }) {
   const [form, setForm] = useState(profile);
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [pwOpen, setPwOpen] = useState(false);
   useEffect(() => setForm(profile), [profile]);
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await setProfile(form);
+      setEditing(false);
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "Couldn't save your profile. Check your connection and try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
   return <div className="page"><CulturalBanner theme="profile-guttu" eyebrow="ನಮ್ಮ ಸದಸ್ಯರು · GUTTU HOSPITALITY" title="My Profile" subtitle="Your personal Tulunad mobility pass and account details." image={cultureAssets.guttuMane.src} imageAlt={cultureAssets.guttuMane.title} />
-    <div className="profile-layout"><section className="panel profile-card"><div className="profile-cover" style={{ backgroundImage: `linear-gradient(120deg, rgba(7,59,58,.75), rgba(7,155,121,.55)), url(${cultureAssets.guttuMane.src})` }} /><div className="profile-avatar">{profile.name.charAt(0).toUpperCase()}</div><h2>{profile.name}</h2><p>Member since {memberSince} · Tulunad</p><span className="member-tag"><ShieldCheck size={13} /> Verified customer</span><div className="profile-stats"><div><b>12</b><small>Rides</small></div><div><b>4.8</b><small>Rating</small></div><div><b>₹{wallet}</b><small>Wallet</small></div></div></section>
-      <section className="panel profile-details"><div className="panel-heading"><div><h3>Personal information</h3><p>Your account details</p></div><button className="link-button" onClick={() => setEditing(!editing)}>{editing ? "Cancel" : "Edit profile"}</button></div><div className="profile-fields">{[["name", "Full name", UserRound], ["mobile", "Mobile number", Phone], ["email", "Email address", Mail]].map(([key, label, Icon]) => { const FieldIcon = Icon as typeof UserRound; return <label className="profile-field" key={key as string}><span>{label as string}</span><div><FieldIcon size={16} /><input disabled={!editing} value={form[key as keyof UserProfile]} onChange={(e) => setForm({ ...form, [key as keyof UserProfile]: e.target.value })} /></div></label>; })}</div>{editing && <button className="btn btn-green" onClick={() => { setProfile(form); setEditing(false); }}>Save changes <Check size={15} /></button>}<button className="password-setting" onClick={() => setNotice("Password updates are unavailable in demo mode.")}><LockKeyhole size={16} /><span><b>Change password</b><small>Update your account password</small></span><ChevronRight size={16} /></button></section></div>
+    <div className="profile-layout"><section className="panel profile-card"><div className="profile-cover" style={{ backgroundImage: `linear-gradient(120deg, rgba(7,59,58,.75), rgba(7,155,121,.55)), url(${cultureAssets.guttuMane.src})` }} /><div className="profile-avatar">{profile.name.charAt(0).toUpperCase()}</div><h2>{profile.name}</h2><p>Member since {memberSince} · Tulunad</p><span className="member-tag"><ShieldCheck size={13} /> Customer account</span><div className="profile-stats"><div><b>{completedRides}</b><small>Completed rides</small></div><div><b>₹{wallet.toLocaleString("en-IN")}</b><small>Wallet</small></div></div></section>
+      <section className="panel profile-details"><div className="panel-heading"><div><h3>Personal information</h3><p>Your account details</p></div><button type="button" className="link-button" disabled={saving} onClick={() => { setEditing(!editing); setForm(profile); setSaveError(""); }}>{editing ? "Cancel" : "Edit profile"}</button></div>
+        <div className="profile-fields">{[["name", "Full name", UserRound], ["mobile", "Mobile number", Phone], ["email", "Email address", Mail]].map(([key, label, Icon]) => { const FieldIcon = Icon as typeof UserRound; return <label className="profile-field" key={key as string}><span>{label as string}</span><div><FieldIcon size={16} /><input disabled={!editing || saving} value={form[key as keyof UserProfile]} onChange={(e) => setForm({ ...form, [key as keyof UserProfile]: e.target.value })} /></div></label>; })}</div>
+        {saveError && <p className="auth-error" role="alert">{saveError}</p>}
+        {editing && <button type="button" className="btn btn-green" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save changes"} <Check size={15} /></button>}
+        <button type="button" className="password-setting" aria-expanded={pwOpen} onClick={() => setPwOpen((v) => !v)}><LockKeyhole size={16} /><span><b>Change password</b><small>Update your account password</small></span>{pwOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button>
+        {pwOpen && <ChangePasswordForm onDone={() => setPwOpen(false)} />}
+      </section></div>
   </div>;
+}
+
+function ChangePasswordForm({ onDone }: { onDone: () => void }) {
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    if (password !== confirm) { setError("New passwords do not match."); return; }
+    setBusy(true);
+    try {
+      await api.changePassword(current, password);
+      setDone(true);
+      setCurrent(""); setPassword(""); setConfirm("");
+      window.setTimeout(onDone, 2500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't change your password. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (done) return <p className="demo-hint" role="status">Password changed. Other devices have been signed out; this one stays signed in.</p>;
+  return <form className="change-password-form" onSubmit={submit}>
+    <label className="field"><LockKeyhole size={16} /><input required type="password" autoComplete="current-password" aria-label="Current password" placeholder="Current password" value={current} onChange={(e) => { setCurrent(e.target.value); setError(""); }} /></label>
+    <label className="field"><KeyRound size={16} /><input required minLength={8} type="password" autoComplete="new-password" aria-label="New password" placeholder="New password (8+ characters)" value={password} onChange={(e) => { setPassword(e.target.value); setError(""); }} /></label>
+    <label className="field"><KeyRound size={16} /><input required minLength={8} type="password" autoComplete="new-password" aria-label="Confirm new password" placeholder="Confirm new password" value={confirm} onChange={(e) => { setConfirm(e.target.value); setError(""); }} /></label>
+    {error && <p className="auth-error" role="alert">{error}</p>}
+    <button type="submit" className="btn btn-green" disabled={busy}>{busy ? "Updating…" : "Update password"}</button>
+  </form>;
 }
 
 const CASE_LABEL: Record<string, string> = { OPEN: "Open", IN_PROGRESS: "In progress", ESCALATED: "Escalated", RESOLVED: "Resolved", CLOSED: "Closed" };
@@ -1279,17 +1366,86 @@ function SupportPage({ setNotice }: { setNotice: (s: string) => void }) {
 }
 
 function SettingsPage({ onLogout, setNotice }: { onLogout: () => void; setNotice: (s: string) => void }) {
-  const [settings, setSettings] = useState({ ride: true, offers: false, location: true, safety: true });
-  const toggle = (key: keyof typeof settings) => setSettings({ ...settings, [key]: !settings[key] });
-  const rows: { key: keyof typeof settings; title: string; sub: string; icon: typeof Bell }[] = [
-    { key: "ride", title: "Ride updates", sub: "Notifications about your active rides", icon: Bell },
-    { key: "offers", title: "Offers & promotions", sub: "Get updates about Tulnad offers", icon: Gift },
-    { key: "location", title: "Location access", sub: "Used to improve pickup accuracy", icon: MapPin },
-    { key: "safety", title: "Safety notifications", sub: "Important alerts for your account", icon: ShieldCheck },
-  ];
-  return <div className="page"><CulturalBanner theme="coastal-road" eyebrow="ನಿಮ್ಮ ಆದ್ಯತೆಗಳು · MAKE TULNAD YOURS" title="Settings" subtitle="Manage your coastal ride preferences, privacy, and safety alerts." image={cultureAssets.coconutGroves.src} imageAlt={cultureAssets.coconutGroves.title} />
-    <div className="settings-layout"><section className="panel settings-panel"><div className="panel-heading"><div><h3>Preferences</h3><p>Choose what works for you</p></div><Settings size={19} className="muted-icon" /></div>{rows.map(({ key, title, sub, icon: Icon }) => <div className="setting-row" key={key}><span className="setting-icon"><Icon size={17} /></span><span><b>{title}</b><small>{sub}</small></span><button className={`switch ${settings[key] ? "on" : ""}`} role="switch" aria-checked={settings[key]} onClick={() => toggle(key)}><i /></button></div>)}</section>
-      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Privacy & safety</h3><p>Your account, protected</p></div><Shield size={19} className="muted-icon" /></div><button className="settings-link" onClick={() => setNotice("Privacy options are ready for production setup.")}><LockKeyhole size={17} /><span><b>Privacy settings</b><small>Manage your data and visibility</small></span><ChevronRight size={16} /></button><button className="settings-link" onClick={() => setNotice("Emergency contacts can be added in production.")}><UserRound size={17} /><span><b>Emergency contacts</b><small>People we can reach in an emergency</small></span><ChevronRight size={16} /></button><button className="settings-link logout" onClick={onLogout}><LogOut size={17} /><span><b>Log out</b><small>Sign out of this device</small></span><ChevronRight size={16} /></button></section></div>
+  // Browser location permission, read from the browser (not a fake toggle).
+  const [locPerm, setLocPerm] = useState<"granted" | "denied" | "prompt" | "unsupported" | "checking">("checking");
+  const [locBusy, setLocBusy] = useState(false);
+  useEffect(() => {
+    if (!navigator.geolocation) { setLocPerm("unsupported"); return; }
+    let status: PermissionStatus | null = null;
+    const update = () => status && setLocPerm(status.state as "granted" | "denied" | "prompt");
+    navigator.permissions?.query({ name: "geolocation" as PermissionName })
+      .then((s) => { status = s; update(); s.addEventListener("change", update); })
+      .catch(() => setLocPerm("prompt"));
+    return () => status?.removeEventListener("change", update);
+  }, []);
+  const requestLocation = () => {
+    setLocBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      () => { setLocBusy(false); setLocPerm("granted"); setNotice("Location access is allowed for pickup detection."); },
+      (err) => { setLocBusy(false); if (err.code === 1) setLocPerm("denied"); else setNotice("Location is allowed, but your position isn't available right now."); },
+      { timeout: 12000 },
+    );
+  };
+  const locText = { granted: "Allowed: used only when you tap “use current location”.", denied: "Blocked in your browser. Allow location for this site in the browser's site settings to use GPS pickup.", prompt: "Your browser will ask the first time you use GPS pickup.", unsupported: "This browser doesn't support location. Search or tap the map instead.", checking: "Checking…" }[locPerm];
+
+  // Emergency contacts are stored on your account and included when you raise an SOS.
+  // The server stores "+91 98765 43210"; the form edits the 10 digits.
+  const editable = (list: EmergencyContact[]) => list.map((c) => ({ name: c.name, mobile: c.mobile.replace(/\D/g, "").slice(-10) }));
+  const [contacts, setContacts] = useState<EmergencyContact[]>([]);
+  const [savedContacts, setSavedContacts] = useState<EmergencyContact[]>([]);
+  const [loadState, setLoadState] = useState<"loading" | "ok" | "error">("loading");
+  const [saving, setSaving] = useState(false);
+  const [contactsError, setContactsError] = useState("");
+  const [contactsDone, setContactsDone] = useState("");
+  const load = () => {
+    setLoadState("loading");
+    api.preferences().then((p) => { const c = editable(p.emergencyContacts); setContacts(c); setSavedContacts(c); setLoadState("ok"); }).catch(() => setLoadState("error"));
+  };
+  useEffect(load, []);
+  const dirty = JSON.stringify(contacts) !== JSON.stringify(savedContacts);
+  const saveContacts = async () => {
+    if (saving) return;
+    setSaving(true);
+    setContactsError("");
+    setContactsDone("");
+    try {
+      const p = await api.savePreferences({ emergencyContacts: contacts.filter((c) => c.name.trim() || c.mobile.trim()) });
+      setContacts(editable(p.emergencyContacts));
+      setSavedContacts(editable(p.emergencyContacts));
+      setContactsDone("Emergency contacts saved.");
+    } catch (e) {
+      setContactsError(e instanceof Error ? e.message : "Couldn't save. Check your connection and try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const edit = (i: number, key: keyof EmergencyContact, value: string) => { setContactsDone(""); setContacts(contacts.map((c, j) => (j === i ? { ...c, [key]: key === "mobile" ? value.replace(/\D/g, "").slice(0, 10) : value } : c))); };
+
+  return <div className="page"><CulturalBanner theme="coastal-road" eyebrow="ನಿಮ್ಮ ಆದ್ಯತೆಗಳು · MAKE TULNAD YOURS" title="Settings" subtitle="Location access, emergency contacts and account security." image={cultureAssets.coconutGroves.src} imageAlt={cultureAssets.coconutGroves.title} />
+    <div className="settings-layout"><section className="panel settings-panel"><div className="panel-heading"><div><h3>Notifications & location</h3><p>How Tulnad keeps you updated</p></div><Settings size={19} className="muted-icon" /></div>
+      <div className="setting-row"><span className="setting-icon"><Bell size={17} /></span><span><b>Ride updates</b><small>Captain assigned, arriving, trip started and completed. Always on while you have a ride.</small></span><em className="setting-state on">Always on</em></div>
+      <div className="setting-row"><span className="setting-icon"><ShieldCheck size={17} /></span><span><b>Safety & account alerts</b><small>SOS updates, sign-in and security notices. Always on.</small></span><em className="setting-state on">Always on</em></div>
+      <div className="setting-row"><span className="setting-icon"><MapPin size={17} /></span><span><b>Location access</b><small>{locText}</small></span>{locPerm === "granted" ? <em className="setting-state on">Allowed</em> : locPerm === "prompt" ? <button type="button" className="btn btn-soft small-btn" disabled={locBusy} onClick={requestLocation}>{locBusy ? "Asking…" : "Allow"}</button> : <em className="setting-state">{locPerm === "denied" ? "Blocked" : locPerm === "unsupported" ? "Unavailable" : "…"}</em>}</div>
+    </section>
+      <section className="panel settings-panel"><div className="panel-heading"><div><h3>Emergency contacts</h3><p>Shared with Tulnad support when you press SOS (up to 3)</p></div><UserRound size={19} className="muted-icon" /></div>
+        {loadState === "loading" && <p className="demo-hint" role="status">Loading…</p>}
+        {loadState === "error" && <p className="auth-error" role="alert">Couldn't load your emergency contacts. <button type="button" className="link-button" onClick={load}>Try again</button></p>}
+        {loadState === "ok" && <>
+          {contacts.length === 0 && <p className="demo-hint">No emergency contacts yet.</p>}
+          {contacts.map((c, i) => <div className="contact-row" key={i}>
+            <input aria-label={`Contact ${i + 1} name`} placeholder="Name" maxLength={60} value={c.name} onChange={(e) => edit(i, "name", e.target.value)} />
+            <input aria-label={`Contact ${i + 1} mobile`} placeholder="10-digit mobile" inputMode="numeric" value={c.mobile} onChange={(e) => edit(i, "mobile", e.target.value)} />
+            <button type="button" className="icon-btn" aria-label={`Remove contact ${i + 1}`} onClick={() => { setContactsDone(""); setContacts(contacts.filter((_, j) => j !== i)); }}><X size={15} /></button>
+          </div>)}
+          <div className="contact-actions">
+            <button type="button" className="btn btn-soft" disabled={contacts.length >= 3} onClick={() => { setContactsDone(""); setContacts([...contacts, { name: "", mobile: "" }]); }}><Plus size={14} /> {contacts.length >= 3 ? "Maximum 3 contacts" : "Add contact"}</button>
+            <button type="button" className="btn btn-green" disabled={saving || !dirty} onClick={saveContacts}>{saving ? "Saving…" : "Save contacts"}</button>
+          </div>
+          {contactsError && <p className="auth-error" role="alert">{contactsError}</p>}
+          {contactsDone && <p className="demo-hint" role="status">{contactsDone}</p>}
+        </>}
+        <button type="button" className="settings-link logout" onClick={onLogout}><LogOut size={17} /><span><b>Log out</b><small>Sign out of this device</small></span><ChevronRight size={16} /></button>
+      </section></div>
   </div>;
 }
 
